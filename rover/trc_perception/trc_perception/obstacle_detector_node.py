@@ -56,6 +56,7 @@ class ObstacleDetector(Node):
             self_radius=float(self.declare_parameter('self_radius', d.self_radius).value),
             max_range=float(self.declare_parameter('max_range', d.max_range).value),
             max_slope=float(self.declare_parameter('max_slope', d.max_slope).value),
+            steep_grade=float(self.declare_parameter('steep_grade', d.steep_grade).value),
         )
         self.corridor_width = float(self.declare_parameter('corridor_width', 1.0).value)
         self.corridor_length = float(self.declare_parameter('corridor_length', 5.0).value)

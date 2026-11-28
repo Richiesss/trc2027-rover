@@ -5,7 +5,13 @@
   python3 scripts/make_sim_mission.py /tmp/m --heading-deg 200
   ./scripts/sim_view.sh layout:=checkpoints mission:=$HOME/trc2027/missions/sim/mission.yaml
 
-マーカーの位置は仮想フィールドの配置 checkpoints（fake_world.CHECKPOINT_MARKERS）と同じ。
+  python3 scripts/make_sim_mission.py ~/trc2027/missions/trc --course trc       # 鳥取ローバーチャレンジ想定
+  python3 scripts/make_sim_mission.py ~/trc2027/missions/trc_full --course trc_full   # ＋斜面の上の俯瞰撮影地点
+
+マーカーの位置は仮想フィールドの配置（fake_world.COURSES）と同じ。
+trc / trc_full では、本番で座標が配られるのは CP1 の 1 組だけの想定。残りのマーカーは
+「おおよその領域」から探して位置を求める（まだ作っていない）ので、ここでは本当の位置を対応表に入れている。
+ゴールも、本番では画像から推定する（まだ作っていない）。ここでは本当の位置を goal に入れている。
 緯度・経度は、にせの GNSS と同じ基準点（lat0, lon0）とスタートの向きから計算する。
 本番では、運営から配られる対応表（csv）を markers_csv に指定し、route を書き換えて使う。
 """
@@ -19,27 +25,41 @@ DEFAULT_LAT0, DEFAULT_LON0 = 35.5400, 134.2300      # fake_sensors_node の既�
 
 
 def write_sim_mission(out_dir: str, heading_deg: float = 90.0, lat0: float = DEFAULT_LAT0,
-                      lon0: float = DEFAULT_LON0) -> str:
+                      lon0: float = DEFAULT_LON0, course: str = 'checkpoints') -> str:
     from trc_localization import fake_world as fw
+    spec = fw.COURSES[course]
     os.makedirs(out_dir, exist_ok=True)
     h0 = math.radians(heading_deg)
     csv_path = os.path.join(out_dir, 'markers.csv')
     with open(csv_path, 'w', encoding='utf-8') as f:
         f.write('id, 緯度, 経度\n')
-        for mid, (x, y) in sorted(fw.CHECKPOINT_MARKERS.items()):
+        for mid, (x, y) in sorted(spec['markers'].items()):
             lat, lon = fw.map_to_latlon(x, y, lat0, lon0, h0)
             f.write(f'{mid}, {lat:.8f}, {lon:.8f}\n')
     lines = ['# シミュレーター用（scripts/make_sim_mission.py で作成）',
-             f'# スタートの向き：東から {heading_deg:.0f}°、基準点 {lat0}, {lon0}',
-             'markers_csv: markers.csv', 'route:']
-    for step in fw.CHECKPOINT_ROUTE:
+             f'# コース：{course}、スタートの向き：東から {heading_deg:.0f}°、基準点 {lat0}, {lon0}']
+    if course != 'checkpoints':
+        lines += ['# 注意：本番で座標が配られるのは CP1 の 1 組だけ。ほかのマーカーとゴールは、',
+                  '#       探索・画像からの推定で求める想定（まだ作っていない）ので、本当の位置を入れている']
+    lines += ['markers_csv: markers.csv', 'route:']
+    for step in spec['route']:
         if 'checkpoint' in step:
             a, b = step['checkpoint']
             lines.append(f'  - checkpoint: [{a}, {b}]')
+        elif 'goal_map' in step:
+            lat, lon = fw.map_to_latlon(*step['goal_map'], lat0, lon0, h0)
+            lines.append(f'  - goal: [{lat:.8f}, {lon:.8f}]')
+            lines.append('    standoff: 1.2')
         else:
             lat, lon = fw.map_to_latlon(*step['latlon_map'], lat0, lon0, h0)
             lines.append(f'  - latlon: [{lat:.8f}, {lon:.8f}]')
         lines.append(f'    name: {step["name"]}')
+    if spec.get('field'):                              # 競技フィールドの角（この外には出ない）
+        (x0, x1), (y0, y1) = spec['field']
+        lines.append('field:')
+        for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+            lat, lon = fw.map_to_latlon(x, y, lat0, lon0, h0)
+            lines.append(f'  - [{lat:.8f}, {lon:.8f}]')
     yaml_path = os.path.join(out_dir, 'mission.yaml')
     with open(yaml_path, 'w', encoding='utf-8') as f:
         f.write('\n'.join(lines) + '\n')
@@ -52,8 +72,10 @@ def main():
     ap.add_argument('--heading-deg', type=float, default=90.0, help='sim_test の heading_deg と同じ値にする')
     ap.add_argument('--lat0', type=float, default=DEFAULT_LAT0)
     ap.add_argument('--lon0', type=float, default=DEFAULT_LON0)
+    ap.add_argument('--course', default='checkpoints', choices=['checkpoints', 'trc', 'trc_full'],
+                    help='checkpoints（小さな試験コース）/ trc（鳥取ローバーチャレンジ想定）/ trc_full（＋俯瞰撮影地点）')
     a = ap.parse_args()
-    path = write_sim_mission(os.path.expanduser(a.out_dir), a.heading_deg, a.lat0, a.lon0)
+    path = write_sim_mission(os.path.expanduser(a.out_dir), a.heading_deg, a.lat0, a.lon0, a.course)
     print(f'作りました: {path}')
     print(open(path, encoding='utf-8').read())
     return 0

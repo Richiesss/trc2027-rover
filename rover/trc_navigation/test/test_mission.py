@@ -54,3 +54,20 @@ def test_crossed_fully():
     assert not ms.crossed_fully(outside, a, b, 0.6)
     back = [(x * 0.5, 0.0) for x in range(0, 17)] + [(8.4, 0.0), (7.0, 0.0), (9.0, 0.0)]
     assert ms.crossed_fully(back, a, b, 0.6)                    # 戻ってもう一度跨ぎ切った
+
+
+def test_inside_polygon_and_approach_point():
+    import numpy as np
+    sq = [(0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (0.0, 5.0)]
+    assert list(ms.inside_polygon(np.array([5.0, 11.0, -1.0]), np.array([2.0, 2.0, 2.0]), sq)) == [True, False, False]
+    p = ms.approach_point((10.0, 0.0), (0.0, 0.0), 1.2)
+    assert abs(p[0] - 8.8) < 1e-9 and abs(p[1]) < 1e-9
+
+
+def test_goal_and_field_in_mission(tmp_path):
+    f = tmp_path / 'm.yaml'
+    f.write_text('route:\n  - goal: [35.0, 134.0]\n    standoff: 1.5\n'
+                 'field:\n  - [35.0, 134.0]\n  - [35.0, 134.001]\n  - [35.001, 134.001]\n')
+    steps = ms.load_mission(str(f))
+    assert steps[0].kind == 'goal' and steps[0].standoff == 1.5
+    assert len(ms.load_field(str(f))) == 3

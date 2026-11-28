@@ -6,6 +6,7 @@
   /goal_pose         geometry_msgs/PoseStamped 新しい目標（map 座標）。Foxglove の 3D パネルの「Publish pose」でも送れる
   /planner/set_waypoints nav_msgs/Path         ウェイポイントの並びをまとめて入れ替える（map 座標、mission_node が使う）
   /terrain/tilt      geometry_msgs/Vector3Stamped 車体の傾き [度]（obstacle_detector が IMU から求める）
+  /planner/keep_in   geometry_msgs/PolygonStamped 競技フィールド（map 座標）。この外は地図で「通らない」にする
   /odometry/local    nav_msgs/Odometry         odom 座標の位置（はまったかどうかの判断に使う。GNSS の揺れが入らない）
 出力:
   cmd_vel              geometry_msgs/Twist   速度指令（ふつうは /cmd_vel_nav に出し、safety_stop を通す）
@@ -40,17 +41,18 @@ from collections import deque
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import PoseStamped, Twist, Vector3Stamped
+from geometry_msgs.msg import PolygonStamped, PoseStamped, Twist, Vector3Stamped
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2 as pc2
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, UInt8
 
 from trc_navigation import dwa
 from trc_navigation import grid_planner as gp
+from trc_navigation import mission as ms
 
 
 def parse_waypoints(text: str):
@@ -102,8 +104,8 @@ class LocalPlanner(Node):
         self.stuck_ratio = dp('stuck_ratio', 0.25)       # その割合しか進んでいなければ「はまった」
         self.backup_speed = dp('backup_speed', 0.3)
         self.backup_time = dp('backup_time', 2.5)
-        self.block_ahead = dp('block_ahead', 0.8)
-        self.block_radius = dp('block_radius', 0.6)
+        self.block_ahead = dp('block_ahead', 1.0)       # 車体の下にかからないよう、ふちが車体から 0.5 m 離れる
+        self.block_radius = dp('block_radius', 0.5)
         self.tilt_limit = dp('tilt_limit', 18.0)
         self.max_recoveries = int(self.declare_parameter('max_recoveries', 6).value)
         self.watch_near = dp('watch_near', 0.8)
@@ -118,6 +120,8 @@ class LocalPlanner(Node):
         self.recoveries = 0                              # いまのウェイポイントで下がった回数
         self.tilt = (0.0, 0.0)
         self.local_pose = None                           # (x, y, 受信時刻)：odom 座標
+        self.motor_cmd = None                            # (前進の速さ, 受信時刻)：実際にモータへ行った指令
+        self.gnss_quality = (0, None)                    # (品質, 受信時刻)。4 = RTK Fix
         self.skip_time = dp('skip_time', 2.0)            # 目標のそばの障害物がこの秒数続いたら次へ
         self.blocked_goal_steps = 0
         self.last_v = 0.0
@@ -146,6 +150,13 @@ class LocalPlanner(Node):
         self.create_subscription(Bool, '/obstacles/stop', self.on_stop, 10)
         self.create_subscription(Vector3Stamped, '/terrain/tilt', self.on_tilt, 10)
         self.create_subscription(Odometry, '/odometry/local', self.on_local, 10)
+        self.create_subscription(PolygonStamped, '/planner/keep_in', self.on_keep_in,
+                                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.create_subscription(UInt8, '/gnss/quality',
+                                 lambda m: setattr(self, 'gnss_quality', (m.data, self.get_clock().now())), 10)
+        # 安全停止を通ったあとの、実際にモータへ行った指令（はまったかどうかは、これで判断する）
+        self.create_subscription(Twist, self.declare_parameter('motor_cmd_topic', '/cmd_vel').value,
+                                 self.on_motor_cmd, 10)
         self.create_subscription(Path, '/planner/set_waypoints', self.on_set_waypoints,
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_timer(0.1, self.step)
@@ -205,6 +216,24 @@ class LocalPlanner(Node):
         if len(base):
             self.grid.clear(self.base_to_map(base, pose), getattr(self, 'last_obstacles_map', None))
         self.grid.watch(self.base_to_map(self.watch_base, pose))   # 目の前は地面が見えるはず
+
+    def on_keep_in(self, msg: PolygonStamped):
+        poly = [(p.x, p.y) for p in msg.polygon.points]
+        if len(poly) < 3:
+            return
+        if self.pose is not None and not ms.inside_polygon(self.pose[0], self.pose[1], poly):
+            self.get_logger().error(f'競技フィールドの外にローバーがいることになるので、フィールドの形を使いません: '
+                                    f'{[(round(x, 1), round(y, 1)) for x, y in poly]}')
+            return
+        g = self.grid
+        cx, cy = g.to_xy(np.arange(g.n)[:, None], np.arange(g.n)[None, :])
+        outside = ~ms.inside_polygon(cx, cy, poly)
+        g.blocked |= outside
+        self.get_logger().info(f'競技フィールドの外（{int(outside.sum())} マス）を通らないようにしました')
+        self.replan()
+
+    def on_motor_cmd(self, msg: Twist):
+        self.motor_cmd = (msg.linear.x, self.get_clock().now())
 
     def on_local(self, msg: Odometry):
         self.local_pose = (msg.pose.pose.position.x, msg.pose.pose.position.y, self.get_clock().now())
@@ -288,6 +317,11 @@ class LocalPlanner(Node):
 
         obs = self.obstacles[0]
         special = self.grid.special_points(x, y, 5.0)        # 「通らない」所と「穴」も DWA に教える
+        if len(special):
+            # すでに車体の下にあるマスは除く（地図の上だけの印なので、ぶつかるわけではない）。
+            # 残すと、どの向きに進んでもぶつかる判定になり、その場で回り続けてしまう
+            d = np.hypot(special[:, 0] - x, special[:, 1] - y)
+            special = special[d > self.p.robot_radius + 0.1]
         obs_all = np.vstack([obs, dwa.to_base(x, y, yaw, special)]) if len(special) else obs
         # 目標のすぐそばに障害物があるときは次へ進む。ただし一瞬の誤検出（舞う砂・坂の見え方）で
         # チェックポイントを飛ばさないよう、skip_time 秒続いたときだけ
@@ -337,13 +371,20 @@ class LocalPlanner(Node):
     # --- 砂地の対策：はまった・傾きすぎたら下がる ---
     def check_progress(self, v_cmd: float, obs):
         now = self.get_clock().now().nanoseconds * 1e-9
-        # 進んだ距離は odom 座標（LiDAR オドメトリ＋IMU）で測る。map 座標は GNSS の揺れ・跳びで
-        # 引き戻されることがあり、単独測位のときに「はまった」と誤った
-        if self.local_pose is not None and self.age(self.local_pose[2]) < self.data_timeout:
+        # 進んだ距離：RTK Fix のあいだは map 座標（GNSS で cm 単位）で測る（LiDAR オドメトリは物の少ない砂地で
+        # 狂うことがある）。RTK でないときは odom 座標で測る（map 座標は単独測位の揺れで引き戻され、誤った）
+        rtk = self.gnss_quality[0] == 4 and self.gnss_quality[1] is not None \
+            and self.age(self.gnss_quality[1]) < 2.0
+        if not rtk and self.local_pose is not None and self.age(self.local_pose[2]) < self.data_timeout:
             x, y = self.local_pose[0], self.local_pose[1]
         else:
             x, y = self.pose[0], self.pose[1]
-        v_eff = 0.0 if self.safety_stop else max(v_cmd, 0.0)   # 安全停止中の前進は実際には出ていない
+        # 実際に出た前進の指令。安全停止（別のノード）が前進を止めていることがあるので、自分の指令ではなく
+        # モータへ行った指令を見る（ずれると、止められているだけなのに「はまった」と誤る）
+        if self.motor_cmd is not None and self.age(self.motor_cmd[1]) < 0.5:
+            v_eff = max(min(v_cmd, self.motor_cmd[0]), 0.0)
+        else:
+            v_eff = 0.0 if self.safety_stop else max(v_cmd, 0.0)
         self.progress.append((now, x, y, v_eff))
         self.last_v = v_eff
         tilt = max(abs(self.tilt[0]), abs(self.tilt[1]))

@@ -16,6 +16,13 @@ TRC2027 自律ミッションのルール（競技説明編 1.2）に合わせ�
           b: [35.536900, 134.210700]
       - latlon: [35.536784, 134.210739]   # この地点へ向かう
         name: 待機地点
+      - goal: [35.536900, 134.210500]     # ゴールのマーカー。standoff [m] 手前で止まる（マーカーに触れない）
+        standoff: 1.0
+    field:                          # 競技フィールドの角（なくてもよい）。この外には出ない道筋を引く
+      - [35.5372, 134.2103]
+      - [35.5372, 134.2110]
+      - [35.5366, 134.2110]
+      - [35.5366, 134.2103]
 
 チェックポイントは「手前の点」と「奥の点」の 2 つのウェイポイントにする。
 線分の中点を垂直に横切る向きで、手前はひとつ前の地点の側、奥は機体全体が跨ぎ切れる距離だけ先。
@@ -64,12 +71,13 @@ def parse_markers(text: str) -> Dict[int, LatLon]:
 
 @dataclass
 class Step:
-    kind: str                       # 'latlon' または 'checkpoint'
+    kind: str                       # 'latlon'・'goal'・'checkpoint'
     name: str
-    point: Optional[LatLon] = None  # latlon のとき
+    point: Optional[LatLon] = None  # latlon・goal のとき
     a: Optional[LatLon] = None      # checkpoint の 2 本のマーカー
     b: Optional[LatLon] = None
     ids: Tuple = field(default_factory=tuple)
+    standoff: float = 0.0           # goal のとき、マーカーの何 m 手前で止まるか
 
 
 def _latlon(v, where) -> LatLon:
@@ -93,13 +101,44 @@ def load_mission(path: str) -> List[Step]:
     return parse_route(doc.get('route') or [], markers)
 
 
+def load_field(path: str) -> List[LatLon]:
+    """ミッションファイルの field（競技フィールドの角の緯度・経度、3 つ以上）。なければ空。"""
+    with open(path, encoding='utf-8') as f:
+        doc = yaml.safe_load(f) or {}
+    corners = [_latlon(v, f'field の {i} 番目') for i, v in enumerate(doc.get('field') or [], 1)]
+    if corners and len(corners) < 3:
+        raise ValueError('field は 3 つ以上の角で書いてください')
+    return corners
+
+
+def inside_polygon(x, y, poly) -> 'np.ndarray':
+    """点 (x, y)（配列でよい）が多角形 poly [(x, y), ...] の中にあるか。"""
+    import numpy as np
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    inside = np.zeros(np.broadcast(x, y).shape, dtype=bool)
+    n = len(poly)
+    for i in range(n):
+        x0, y0 = poly[i]
+        x1, y1 = poly[(i + 1) % n]
+        if y0 == y1:
+            continue
+        crosses = (y0 > y) != (y1 > y)
+        xc = x0 + (y - y0) * (x1 - x0) / (y1 - y0)
+        inside ^= crosses & (x < xc)
+    return inside
+
+
 def parse_route(route, markers: Dict[int, LatLon]) -> List[Step]:
     steps = []
     for i, item in enumerate(route, 1):
         where = f'route の {i} 番目'
         if not isinstance(item, dict):
-            raise ValueError(f'{where}: checkpoint か latlon を書いてください')
-        if 'latlon' in item:
+            raise ValueError(f'{where}: checkpoint・latlon・goal のどれかを書いてください')
+        if 'goal' in item:
+            steps.append(Step('goal', str(item.get('name', 'ゴール')), point=_latlon(item['goal'], where),
+                              standoff=float(item.get('standoff', 1.0))))
+        elif 'latlon' in item:
             steps.append(Step('latlon', str(item.get('name', f'地点{i}')), point=_latlon(item['latlon'], where)))
         elif 'checkpoint' in item:
             cp = item['checkpoint']
@@ -119,7 +158,7 @@ def parse_route(route, markers: Dict[int, LatLon]) -> List[Step]:
                 raise ValueError(f'{where}: checkpoint は [ID, ID] か {{a: [緯度, 経度], b: [緯度, 経度]}}')
             steps.append(Step('checkpoint', name, a=a, b=b, ids=ids))
         else:
-            raise ValueError(f'{where}: checkpoint か latlon を書いてください')
+            raise ValueError(f'{where}: checkpoint・latlon・goal のどれかを書いてください')
     return steps
 
 
@@ -174,3 +213,12 @@ def crossed_fully(path: List[XY], a: XY, b: XY, half_length: float) -> bool:
             if sign * side(p) < 0:
                 break                                      # 跨ぎ切る前に戻った
     return False
+
+
+def approach_point(goal, came_from, standoff: float):
+    """came_from から goal へ向かい、goal の standoff [m] 手前の点（ゴールのマーカーに触れないため）。"""
+    dx, dy = goal[0] - came_from[0], goal[1] - came_from[1]
+    d = math.hypot(dx, dy)
+    if d <= standoff or d < 1e-6:
+        return came_from
+    return goal[0] - dx / d * standoff, goal[1] - dy / d * standoff

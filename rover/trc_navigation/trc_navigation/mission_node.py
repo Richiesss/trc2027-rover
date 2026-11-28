@@ -22,7 +22,7 @@ import os
 
 import rclpy
 from geographic_msgs.msg import GeoPoint
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import Point32, PolygonStamped, PoseStamped
 from nav_msgs.msg import Odometry, Path
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -54,6 +54,7 @@ class MissionNode(Node):
         if not path:
             raise SystemExit('mission_file を指定してください')
         self.steps = ms.load_mission(path)
+        self.field = ms.load_field(path)              # 競技フィールドの角（緯度・経度）
         if not self.steps:
             raise SystemExit(f'{path} に route がありません')
         self.get_logger().info(f'ミッション {os.path.basename(path)}: ' +
@@ -71,6 +72,7 @@ class MissionNode(Node):
         self.wp_pub = self.create_publisher(Path, '/planner/set_waypoints', latched)
         self.status_pub = self.create_publisher(String, '/mission/status', latched)
         self.marker_pub = self.create_publisher(MarkerArray, '/mission/markers', latched)
+        self.field_pub = self.create_publisher(PolygonStamped, '/planner/keep_in', latched)
         self.create_subscription(Odometry, '/odometry/global', self.on_odom, 10)
         self.create_subscription(Imu, '/heading/imu', self.on_heading, 10)
         self.create_subscription(Path, '/planner/waypoints', self.on_remaining, 10)
@@ -132,7 +134,8 @@ class MissionNode(Node):
     def start_conversion(self):
         points = []
         for s in self.steps:
-            points += [s.point] if s.kind == 'latlon' else [s.a, s.b]
+            points += [s.point] if s.kind in ('latlon', 'goal') else [s.a, s.b]
+        points += self.field                              # フィールドの角も一緒に直す（最後に並べる）
         conv = {'points': points, 'xy': [None] * len(points), 'pending': len(points),
                 'started': self.get_clock().now()}
         self.converting = conv
@@ -159,14 +162,28 @@ class MissionNode(Node):
 
     def build_route(self, xy):
         """map 座標に直した点から、経路計画に渡すウェイポイントを作る。"""
+        if self.field:
+            corners, xy = xy[len(xy) - len(self.field):], xy[:len(xy) - len(self.field)]
+            poly = PolygonStamped()
+            poly.header.frame_id = 'map'
+            poly.header.stamp = self.get_clock().now().to_msg()
+            poly.polygon.points = [Point32(x=float(x), y=float(y)) for x, y in corners]
+            self.field_pub.publish(poly)
+            self.get_logger().info(f'競技フィールド（角 {len(corners)} つ）の外には出ない道筋にします: '
+                                   f'{[(round(x, 1), round(y, 1)) for x, y in corners]}')
         x, y, _ = self.pose
         came_from = (x, y)
         waypoints, labels, segments = [], [], []
         k = 0
         for s in self.steps:
-            if s.kind == 'latlon':
+            if s.kind in ('latlon', 'goal'):
                 p = xy[k]
                 k += 1
+                if s.kind == 'goal':
+                    goal = p
+                    p = ms.approach_point(p, came_from, s.standoff)
+                    self.get_logger().info(f'{s.name}: マーカー ({goal[0]:.1f}, {goal[1]:.1f}) の '
+                                           f'{s.standoff:.1f} m 手前 ({p[0]:.1f}, {p[1]:.1f}) で止まります')
                 waypoints.append(p)
                 labels.append(s.name)
                 came_from = p

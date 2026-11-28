@@ -111,3 +111,16 @@ def test_tilted_flat_ground_is_not_obstacle_after_leveling():
     assert obs.sum() > 50                                 # 傾いたままだと地面が障害物に見える
     obs, _ = om.segment(body @ om.level_matrix(0.0, pitch).T)
     assert obs.sum() == 0
+
+
+def test_steep_slope_becomes_obstacle_gentle_does_not():
+    import math
+    rng = np.random.default_rng(0)
+
+    def slope(deg):
+        xy = rng.uniform(-8.0, 8.0, (6000, 2))
+        z = math.tan(math.radians(deg)) * np.clip(xy[:, 0] - 2.0, 0.0, None) + rng.normal(0.0, 0.02, 6000)
+        return np.c_[xy, z]
+    assert om.segment(slope(13.0))[0].sum() == 0
+    assert om.segment(slope(22.0))[0].sum() > 1000
+    assert om.segment(slope(22.0), om.SegmentParams(steep_grade=0.0))[0].sum() < 300   # これまでの判定ではほとんど地面

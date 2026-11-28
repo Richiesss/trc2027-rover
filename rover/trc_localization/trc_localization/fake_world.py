@@ -77,7 +77,7 @@ def make_rock(x: float, y: float, size: float = 0.8, height: float = 0.5, seed: 
 # 試験用の配置。座標はスタート地点が原点、x がスタート時の前方、y が左（map 座標と同じ）。
 # 置く前に、この範囲にある元の仮想フィールドの物体は取り除く（配置どうしが混ざらないように）。
 LAYOUT_ZONE = ((1.0, 17.0), (-8.0, 8.0))
-LAYOUTS = ('default', 'gap', 'narrow', 'dead_end', 'clutter', 'checkpoints', 'open')
+LAYOUTS = ('default', 'gap', 'narrow', 'dead_end', 'clutter', 'checkpoints', 'open', 'trc')
 
 
 def _wall(rng, x0, y0, x1, y1, height=0.6, thickness=0.3, density=300):
@@ -93,6 +93,68 @@ CHECKPOINT_MARKERS = {2: (7.0, -1.5), 5: (7.0, 1.5),      # CP1：まっすぐ�
 CHECKPOINT_ROUTE = [{'checkpoint': [2, 5], 'name': 'CP1'},
                     {'checkpoint': [3, 7], 'name': 'CP2'},
                     {'latlon_map': (4.0, -7.0), 'name': '最後の地点'}]
+
+
+# --- 鳥取ローバーチャレンジを想定したコース（map 座標。スタート = 競技テント前、x = スタート時の前方）---
+# 競技説明編の自律ミッション（1.2）をもとにした想定。実際の配置は当日まで分からない。
+#   - チェックポイントは 2 本の ArUco マーカーを結んだ線分。機体全体が跨ぎ切ったら通過
+#   - 座標が配られるのは 1 組（ここでは CP1）だけ。残りは「おおよその領域」だけが配られる
+#   - ゴールは 1 本の ArUco マーカー。座標は配られず、ゴール付近で撮った画像だけが配られる
+#   - 斜面ゾーンの頂上から俯瞰画像を撮るタスク（登坂・広範囲観測）がある
+TRC_MARKERS = {11: (12.0, -6.0), 12: (12.0, -2.5),     # CP1（間 3.5 m）
+               21: (30.0, -15.0), 22: (32.8, -13.0),   # CP2（斜め、間 3.4 m）
+               31: (39.0, 5.0), 32: (39.0, 8.5),       # CP3（間 3.5 m）
+               41: (21.0, 14.0), 42: (18.2, 15.8)}     # CP4（斜め、間 3.3 m）
+TRC_GOAL = (6.0, 18.0)                                 # ゴールのマーカー
+TRC_LANDER = (24.0, -8.0)                              # 着陸機（幅 0.9 m・高さ 1.0 m）
+TRC_OVERVIEW = (22.0, 37.0)                            # 俯瞰画像を撮る地点（斜面ゾーンの台地の上）
+TRC_RAMP_FOOT = (45.5, 36.0)                           # 東側のゆるいスロープの下
+TRC_OTHER_MARKERS = [(8.0, -14.0), (15.0, -21.0), (25.0, -2.0), (44.0, -10.0),   # ほかのチームのマーカー
+                     (44.0, 16.0), (28.0, 22.0), (12.0, 21.0), (37.0, -22.0)]
+TRC_FIELD = ((-3.0, 49.0), (-27.0, 42.0))              # この外に出たら「フィールド外」
+TRC_FIELD_CENTER, TRC_FIELD_SIZE = (22.0, 7.0), 78.0   # 地面の点を置く範囲（map 座標の中心と一辺）
+
+COURSES = {
+    'checkpoints': {'markers': CHECKPOINT_MARKERS, 'route': CHECKPOINT_ROUTE, 'goal': None},
+    # 鳥取ローバーチャレンジ（チェックポイント 4 つ → ゴール）
+    'trc': {'markers': TRC_MARKERS, 'goal': TRC_GOAL, 'field': TRC_FIELD,
+            'route': [{'checkpoint': [11, 12], 'name': 'CP1'}, {'checkpoint': [21, 22], 'name': 'CP2'},
+                      {'checkpoint': [31, 32], 'name': 'CP3'}, {'checkpoint': [41, 42], 'name': 'CP4'},
+                      {'goal_map': TRC_GOAL, 'name': 'ゴール'}]},
+    # 同じコースで、CP3 のあと斜面ゾーンの台地へ登って俯瞰画像の地点に寄る
+    'trc_full': {'markers': TRC_MARKERS, 'goal': TRC_GOAL, 'field': TRC_FIELD,
+                 'route': [{'checkpoint': [11, 12], 'name': 'CP1'}, {'checkpoint': [21, 22], 'name': 'CP2'},
+                           {'checkpoint': [31, 32], 'name': 'CP3'},
+                           # 斜面ゾーンの手前は 20° で登れないので、東側のゆるいスロープの下を経由する
+                           # （フィールドの形は事前に分かるので、人が経由地点を決めてよい想定）
+                           {'latlon_map': TRC_RAMP_FOOT, 'name': 'スロープの下'},
+                           {'latlon_map': TRC_OVERVIEW, 'name': '俯瞰撮影地点'},
+                           {'latlon_map': TRC_RAMP_FOOT, 'name': 'スロープの下（帰り）'},   # 下りも 20° の斜面は避ける
+                           {'checkpoint': [41, 42], 'name': 'CP4'},
+                           {'goal_map': TRC_GOAL, 'name': 'ゴール'}]},
+}
+
+
+def _trc_objects(rng) -> np.ndarray:
+    """鳥取ローバーチャレンジのコースの物体（map 座標）。"""
+    parts = [_box(rng, x, y, 0.2, 0.2, 1.2, 0.0, 300) for x, y in TRC_MARKERS.values()]
+    parts += [_box(rng, x, y, 0.2, 0.2, 1.2, 0.0, 300) for x, y in TRC_OTHER_MARKERS]
+    parts.append(_box(rng, *TRC_GOAL, 0.2, 0.2, 1.2, 0.0, 300))
+    parts.append(_box(rng, *TRC_LANDER, 0.9, 0.9, 1.0, 0.3, 1200))
+    for y in (-8.0, -4.0, 4.0, 8.0):                    # 競技テント（スタートの後ろ）
+        parts.append(_box(rng, -4.0, y, 3.0, 3.0, 2.5, 0.0, 2500))
+    # 岩：自由設計ゾーンに 30 個。マーカー・ゴール・着陸機・スタートのそばには置かない
+    keep_away = list(TRC_MARKERS.values()) + TRC_OTHER_MARKERS + [TRC_GOAL, TRC_LANDER]
+    placed = 0
+    while placed < 30:
+        x, y = rng.uniform(4.0, 46.0), rng.uniform(-24.0, 24.0)
+        if math.hypot(x, y) < 5.0 or min(math.hypot(x - a, y - b) for a, b in keep_away) < 2.5:
+            continue
+        size = rng.uniform(0.25, 0.6)
+        parts.append(_box(rng, x, y, size, size * rng.uniform(0.7, 1.2), size * rng.uniform(0.5, 0.9),
+                          rng.uniform(0, math.pi), 150))
+        placed += 1
+    return np.vstack(parts)
 
 
 def map_to_latlon(x: float, y: float, lat0: float, lon0: float, heading0: float, radius: float = 6378137.0):
@@ -116,10 +178,13 @@ def make_layout(name: str, seed: int = 0) -> np.ndarray:
     checkpoints : 自律ミッションのチェックポイント用のマーカーの柱（CHECKPOINT_MARKERS）
     clutter  : x = 4〜9.6 に、千鳥の格子に沿って岩を 11 個ばらまく（岩どうしの間は 1.4 m 以上）
     open     : 何も置かない（範囲の中の物体を取り除くだけ。砂丘やくぼみなど、地形の試験用）
+    trc      : 鳥取ローバーチャレンジを想定したコース（TRC_*）。world:=bare・terrain:=trc と使う
     """
     rng = np.random.default_rng(seed + 3000)
     if name in ('default', 'open'):
         return np.empty((0, 3))
+    if name == 'trc':
+        return _trc_objects(rng)
     if name in ('gap', 'narrow'):
         half = 1.0 if name == 'gap' else 0.5
         return np.vstack([_wall(rng, 7.0, -6.0, 7.0, -half), _wall(rng, 7.0, half, 7.0, 6.0)])
@@ -208,7 +273,8 @@ def make_ground_on(terrain, seed: int = 0, size: float = 60.0, n: int = 150000) 
     return np.c_[x, y, terrain.height(x, y)]
 
 
-def make_ground_grid(terrain, seed: int = 0, size: float = 60.0, spacing: float = 0.125) -> np.ndarray:
+def make_ground_grid(terrain, seed: int = 0, size: float = 60.0, spacing: float = 0.125,
+                     center=(0.0, 0.0)) -> np.ndarray:
     """地形 terrain に沿った地面の点（world 座標）を、少しずらした格子（spacing 間隔）に置く。
 
     どのマス（0.25 m 四方）にも必ず地面の点があるので、「地面が見えないマス = 穴」の判定を試せる。
@@ -218,8 +284,8 @@ def make_ground_grid(terrain, seed: int = 0, size: float = 60.0, spacing: float 
     half = size / 2.0
     g = np.arange(-half, half, spacing) + spacing / 2.0
     x, y = np.meshgrid(g, g)
-    x = x.ravel() + rng.uniform(-0.4, 0.4, x.size) * spacing
-    y = y.ravel() + rng.uniform(-0.4, 0.4, y.size) * spacing
+    x = x.ravel() + rng.uniform(-0.4, 0.4, x.size) * spacing + center[0]
+    y = y.ravel() + rng.uniform(-0.4, 0.4, y.size) * spacing + center[1]
     return np.c_[x, y, terrain.height(x, y)]
 
 

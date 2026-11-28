@@ -6,6 +6,8 @@ map 側の EKF（ekf_map）は差分を自分の出す map→odom で回して�
 robot_localization の推奨どおり、速度（ローバー基準の前後・左右・回転）にして入れる。
 
 あわせて、ありえない速さ（max_speed / max_yaw_rate 超え）の値は捨てる（点群の合わせ間違いで位置が跳んだとき）。
+速度指令と食い違う値（前進の指令なのに後ろへ進んでいる、指令より cmd_margin 以上速い）も、跳んだものとして捨てる。
+指令より遅い（止まっている）値は捨てない（砂にはまったことを見つけるのに要る）。
 
 砂地の対策（周りに何もない砂地）:
   点群に手がかり（地面以外の物）がほとんどないと、LiDAR オドメトリは前後・左右の動きを読めず、
@@ -13,6 +15,8 @@ robot_localization の推奨どおり、速度（ローバー基準の前後・�
   obstacle_detector が「手がかりが少ない」（lidar_degenerate）と知らせている間は LiDAR オドメトリを使わず、
   速度指令（cmd_vel）×（1 − 空転の割合）を速度として出す。空転の割合は、LiDAR オドメトリが使えるあいだに
   速度指令と実際の速さを比べて覚えておく。
+  また、LiDAR オドメトリが jump_count 回以上 jump_window 秒のうちに跳んだら、自分で「不安定」と判断して、
+  跳ばなくなって jump_hold 秒たつまで同じように速度指令から速さを出す（平らで物の少ないフィールドで起きた）。
 
 入力:  odometry          nav_msgs/Odometry（pose だけ使う）
        cmd_vel           geometry_msgs/Twist（モータへの速度指令）
@@ -54,6 +58,7 @@ class OdomToTwist(Node):
         self.base_frame = self.declare_parameter('base_frame', 'base_link').value
         self.max_speed = float(self.declare_parameter('max_speed', 2.0).value)
         self.max_yaw_rate = float(self.declare_parameter('max_yaw_rate', 2.0).value)
+        self.cmd_margin = float(self.declare_parameter('cmd_margin', 0.4).value)   # 指令よりこれ以上速ければ捨てる [m/s]
         self.max_dt = float(self.declare_parameter('max_dt', 1.0).value)
         self.speed_sigma = float(self.declare_parameter('speed_sigma', 0.1).value)        # [m/s]
         self.yaw_rate_sigma = float(self.declare_parameter('yaw_rate_sigma', 0.03).value)  # [rad/s]
@@ -66,6 +71,11 @@ class OdomToTwist(Node):
         self.cmd_timeout = float(self.declare_parameter('cmd_timeout', 0.5).value)
         self.cmd = None                                 # (v, w, 受信時刻)
         self.degenerate = False
+        self.jump_window = float(self.declare_parameter('jump_window', 5.0).value)
+        self.jump_count = int(self.declare_parameter('jump_count', 3).value)
+        self.jump_hold = float(self.declare_parameter('jump_hold', 5.0).value)
+        self.jumps = []                                  # 跳んだ時刻 [s]
+        self.unstable_until = 0.0
         self.frame_id = 'odom'
         self.pub = self.create_publisher(Odometry, 'twist', 10)
         self.create_subscription(Odometry, 'odometry', self.on_odom, 20)
@@ -99,8 +109,25 @@ class OdomToTwist(Node):
         if 0.0 <= slip <= self.slip_max:                 # はまっている最中などは覚えない
             self.slip = 0.98 * self.slip + 0.02 * slip
 
+    def now_s(self) -> float:
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def use_cmd(self) -> bool:
+        """LiDAR オドメトリの代わりに速度指令を使うか（手がかりが少ない、または跳んでばかりいる）。"""
+        return self.degenerate or self.now_s() < self.unstable_until
+
+    def on_jump(self):
+        now = self.now_s()
+        self.jumps = [t for t in self.jumps if t > now - self.jump_window] + [now]
+        if len(self.jumps) >= self.jump_count:
+            if now >= self.unstable_until:
+                self.get_logger().warn(
+                    f'LiDAR オドメトリが {self.jump_window:.0f} 秒に {len(self.jumps)} 回跳んだので、しばらく速度指令から'
+                    f'速さを出します（空転 {self.slip * 100:.0f} % として）')
+            self.unstable_until = now + self.jump_hold
+
     def publish_from_cmd(self):
-        if not self.degenerate:
+        if not self.use_cmd():
             return
         v, _ = self.fresh_cmd()
         out = Odometry()
@@ -121,7 +148,7 @@ class OdomToTwist(Node):
         cur = (t, p.position.x, p.position.y, yaw_of(p.orientation))
         prev, self.prev = self.prev, cur
         self.frame_id = msg.header.frame_id
-        if prev is None or self.degenerate:
+        if prev is None:
             return
         v = body_velocity(prev, cur)
         if v is None:
@@ -129,12 +156,19 @@ class OdomToTwist(Node):
         vx, vy, w, dt = v
         if dt > self.max_dt:
             return                                     # 間があきすぎた（止まっていた・落ちていた）
-        if math.hypot(vx, vy) > self.max_speed or abs(w) > self.max_yaw_rate:
+        v_cmd, _ = self.fresh_cmd()
+        expected = v_cmd * (1.0 - self.slip)
+        against = (v_cmd > 0.1 and vx < -0.15) or (v_cmd < -0.1 and vx > 0.15)   # 指令と逆向き
+        too_fast = self.cmd is not None and abs(vx) > abs(expected) + self.cmd_margin
+        if math.hypot(vx, vy) > self.max_speed or abs(w) > self.max_yaw_rate or against or too_fast:
             self.rejected += 1
             self.get_logger().warn(
                 f'LiDAR オドメトリが跳んだので捨てました（{math.hypot(vx, vy):.1f} m/s, '
                 f'{math.degrees(w):.0f}°/s、累計 {self.rejected} 回）', throttle_duration_sec=5.0)
+            self.on_jump()
             return
+        if self.use_cmd():
+            return                                     # 速度指令から速さを出している間は、LiDAR の値は出さない
         out = Odometry()
         out.header.stamp = msg.header.stamp
         out.header.frame_id = msg.header.frame_id

@@ -30,6 +30,11 @@ class SegmentParams:
     self_radius: float = 0.5        # ローバー自身の点を消す半径 [m]
     max_range: float = 20.0         # これより遠い点は使わない [m]
     max_slope: float = 0.3          # 地面として許す勾配（0.3 = 30 %、約 17°）
+    # 登れない急な斜面：地面の勾配（0.8 m 先との高さの差 / 距離）がこれを超えるマスの地面の点も障害物にする。
+    # 0.33 ≈ 18°（local_planner の tilt_limit と同じ）。0 で使わない。
+    # 上の max_slope は小さな段差と坂を見分けるためのもので、なめらかな 20° の斜面は地面と見てしまう
+    steep_grade: float = 0.33
+    steep_cells: int = 2            # 何マス先と比べるか（0.4 m × 2 = 0.8 m）
 
 
 def quaternion_to_matrix(x: float, y: float, z: float, w: float) -> np.ndarray:
@@ -108,10 +113,44 @@ def segment(points: np.ndarray, p: SegmentParams = SegmentParams()):
     is_obs = (height >= p.height_threshold) & (height <= p.max_height)
     is_ground = height < p.height_threshold
 
+    if p.steep_grade > 0.0:
+        steep = steep_cells(np.where(z_cnt > 0, surface, np.nan), p)
+        is_steep = is_ground & steep[ix, iy]
+        is_obs |= is_steep
+        is_ground &= ~is_steep
+
     idx = np.flatnonzero(use)
     obstacle[idx[is_obs]] = True
     ground[idx[is_ground]] = True
     return obstacle, ground
+
+
+def steep_cells(surface: np.ndarray, p: SegmentParams) -> np.ndarray:
+    """地面の高さ（マスごと、地面がないマスは nan）から、急すぎる斜面のマスを求める。
+
+    まわり 3×3 マスで平均してならしてから、前後・左右に steep_cells マス離れたマスとの差で勾配を求め、
+    その大きさ（hypot(勾配x, 勾配y)）が steep_grade を超えたら急な斜面とする。
+    マスごとの点が少ないと高さがばらつくので、ならさないと 15° の斜面まで急に見えてしまう。
+    """
+    w, h = surface.shape
+    ok = np.isfinite(surface)
+    val = np.where(ok, surface, 0.0)
+    acc = np.zeros((w, h))
+    cnt = np.zeros((w, h))
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            acc[max(dx, 0):w + min(dx, 0), max(dy, 0):h + min(dy, 0)] += \
+                val[max(-dx, 0):w + min(-dx, 0), max(-dy, 0):h + min(-dy, 0)]
+            cnt[max(dx, 0):w + min(dx, 0), max(dy, 0):h + min(dy, 0)] += \
+                ok[max(-dx, 0):w + min(-dx, 0), max(-dy, 0):h + min(-dy, 0)]
+    smooth = np.where(cnt > 0, acc / np.maximum(cnt, 1.0), np.nan)
+    k = p.steep_cells
+    gx = np.zeros((w, h))
+    gy = np.zeros((w, h))
+    gx[k:w - k, :] = (smooth[2 * k:, :] - smooth[:w - 2 * k, :]) / (2 * k * p.cell_size)
+    gy[:, k:h - k] = (smooth[:, 2 * k:] - smooth[:, :h - 2 * k]) / (2 * k * p.cell_size)
+    grade = np.hypot(np.nan_to_num(gx), np.nan_to_num(gy))
+    return (grade > p.steep_grade) & ok
 
 
 def front_distance(obstacles: np.ndarray, corridor_width: float, max_distance: float,
