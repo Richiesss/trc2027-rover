@@ -55,22 +55,25 @@ def transform_points(points: np.ndarray, rotation: np.ndarray, translation) -> n
     return points @ np.asarray(rotation).T + np.asarray(translation)
 
 
-def segment(points: np.ndarray, p: SegmentParams = SegmentParams()):
+def segment(points: np.ndarray, p: SegmentParams = SegmentParams(), return_steep: bool = False):
     """点（base_link 座標、N x 3）を障害物と地面に分ける。
 
     戻り値: (obstacle_mask, ground_mask)。どちらにも入らない点（遠すぎ・高すぎ・自分自身）もある。
+    return_steep=True なら (obstacle_mask, ground_mask, steep_mask)。steep_mask は急な斜面として障害物にした点
+    （obstacle_mask にも含まれる）。
     """
     n = len(points)
     obstacle = np.zeros(n, dtype=bool)
     ground = np.zeros(n, dtype=bool)
+    steep_out = np.zeros(n, dtype=bool)
     if n == 0:
-        return obstacle, ground
+        return (obstacle, ground, steep_out) if return_steep else (obstacle, ground)
 
     finite = np.all(np.isfinite(points), axis=1)
     r = np.hypot(points[:, 0], points[:, 1])
     use = finite & (r >= p.self_radius) & (r <= p.max_range)
     if not np.any(use):
-        return obstacle, ground
+        return (obstacle, ground, steep_out) if return_steep else (obstacle, ground)
 
     pts = points[use]
     # マスの番号（0 始まり、周りを探せるように neighbor マス分の余白を付ける）
@@ -113,6 +116,7 @@ def segment(points: np.ndarray, p: SegmentParams = SegmentParams()):
     is_obs = (height >= p.height_threshold) & (height <= p.max_height)
     is_ground = height < p.height_threshold
 
+    is_steep = np.zeros(len(pts), dtype=bool)
     if p.steep_grade > 0.0:
         steep = steep_cells(np.where(z_cnt > 0, surface, np.nan), p)
         is_steep = is_ground & steep[ix, iy]
@@ -122,7 +126,8 @@ def segment(points: np.ndarray, p: SegmentParams = SegmentParams()):
     idx = np.flatnonzero(use)
     obstacle[idx[is_obs]] = True
     ground[idx[is_ground]] = True
-    return obstacle, ground
+    steep_out[idx[is_steep]] = True
+    return (obstacle, ground, steep_out) if return_steep else (obstacle, ground)
 
 
 def steep_cells(surface: np.ndarray, p: SegmentParams) -> np.ndarray:

@@ -109,6 +109,7 @@ TRC_GOAL = (6.0, 18.0)                                 # ゴールのマーカ�
 TRC_LANDER = (24.0, -8.0)                              # 着陸機（幅 0.9 m・高さ 1.0 m）
 TRC_OVERVIEW = (22.0, 37.0)                            # 俯瞰画像を撮る地点（斜面ゾーンの台地の上）
 TRC_RAMP_FOOT = (45.5, 36.0)                           # 東側のゆるいスロープの下
+TRC_RAMP_SOUTH = (45.0, 22.0)                          # 斜面ゾーンの手前（南）。ここから CP4 へ向かう
 TRC_OTHER_MARKERS = [(8.0, -14.0), (15.0, -21.0), (25.0, -2.0), (44.0, -10.0),   # ほかのチームのマーカー
                      (44.0, 16.0), (28.0, 22.0), (12.0, 21.0), (37.0, -22.0)]
 TRC_FIELD = ((-3.0, 49.0), (-27.0, 42.0))              # この外に出たら「フィールド外」
@@ -130,6 +131,7 @@ COURSES = {
                            {'latlon_map': TRC_RAMP_FOOT, 'name': 'スロープの下'},
                            {'latlon_map': TRC_OVERVIEW, 'name': '俯瞰撮影地点'},
                            {'latlon_map': TRC_RAMP_FOOT, 'name': 'スロープの下（帰り）'},   # 下りも 20° の斜面は避ける
+                           {'latlon_map': TRC_RAMP_SOUTH, 'name': '斜面ゾーンの南'},        # 斜面の横腹を通らない
                            {'checkpoint': [41, 42], 'name': 'CP4'},
                            {'goal_map': TRC_GOAL, 'name': 'ゴール'}]},
 }
