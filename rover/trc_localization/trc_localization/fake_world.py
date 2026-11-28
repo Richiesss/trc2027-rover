@@ -141,6 +141,12 @@ COURSES = {
                            {'latlon_map': TRC_OVERVIEW, 'name': '俯瞰撮影地点'},
                            {'checkpoint': [41, 42], 'name': 'CP4'},
                            {'goal_map': TRC_GOAL, 'name': 'ゴール'}]},
+    # 書いた順番がばらばら（CP4 → CP2 → 俯瞰 → CP1 → CP3）。order: auto で回る順番と向きを自動で決める
+    'trc_shuffled': {'markers': TRC_MARKERS, 'goal': TRC_GOAL, 'field': TRC_FIELD, 'order': 'auto',
+                     'route': [{'checkpoint': [41, 42], 'name': 'CP4'}, {'checkpoint': [21, 22], 'name': 'CP2'},
+                               {'latlon_map': TRC_OVERVIEW, 'name': '俯瞰撮影地点'},
+                               {'checkpoint': [11, 12], 'name': 'CP1'}, {'checkpoint': [31, 32], 'name': 'CP3'},
+                               {'goal_map': TRC_GOAL, 'name': 'ゴール'}]},
 }
 
 

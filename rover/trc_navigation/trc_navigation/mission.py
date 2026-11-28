@@ -78,6 +78,7 @@ class Step:
     b: Optional[LatLon] = None
     ids: Tuple = field(default_factory=tuple)
     standoff: float = 0.0           # goal のとき、マーカーの何 m 手前で止まるか
+    side: int = 0                   # checkpoint のとき、どちら側から横切るか（0 = ひとつ前の地点の側）
 
 
 def _latlon(v, where) -> LatLon:
@@ -99,6 +100,16 @@ def load_mission(path: str) -> List[Step]:
             csv_path = os.path.join(os.path.dirname(os.path.abspath(path)), csv_path)
         markers = load_markers(csv_path)
     return parse_route(doc.get('route') or [], markers)
+
+
+def load_order(path: str) -> str:
+    """ミッションファイルの order：fixed（書いた順に回る、既定）/ auto（距離が最短になる順番と向きを自動で決める）。"""
+    with open(path, encoding='utf-8') as f:
+        doc = yaml.safe_load(f) or {}
+    order = str(doc.get('order', 'fixed'))
+    if order not in ('fixed', 'auto'):
+        raise ValueError(f'order は fixed か auto: {order}')
+    return order
 
 
 def load_field(path: str) -> List[LatLon]:
@@ -222,3 +233,64 @@ def approach_point(goal, came_from, standoff: float):
     if d <= standoff or d < 1e-6:
         return came_from
     return goal[0] - dx / d * standoff, goal[1] - dy / d * standoff
+
+
+def _dist(p, q):
+    return math.hypot(q[0] - p[0], q[1] - p[1])
+
+
+def plan_order(start: XY, items, before: float, after: float, goal: XY = None, cost=_dist, max_exact: int = 8):
+    """回る順番と、チェックポイントを横切る向きを決める（移動距離の合計が最短）。
+
+    items: [('point', (x, y)) か ('checkpoint', a, b)]（map 座標）。goal があれば最後に必ず寄る。
+    cost(p, q): 2 点間の移動のかかり具合（既定は直線距離）。
+    戻り値: (順番 [items の番号], 向き [+1 / -1、point は 0], 合計)。
+    個数が max_exact 以下なら全通り（順番 × 向き）を調べ、多いときは近い順に選ぶ。
+    """
+    import itertools
+    opts = []                                         # items ごとの [(入る点, 出る点, 向き)]
+    for it in items:
+        if it[0] == 'point':
+            opts.append([(it[1], it[1], 0)])
+            continue
+        a, b = it[1], it[2]
+        mx, my = (a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0
+        gap = _dist(a, b)
+        nx, ny = -(b[1] - a[1]) / gap, (b[0] - a[0]) / gap
+        o = []
+        for side in (1, -1):
+            pre, post, _ = crossing_points(a, b, (mx + side * nx * 10.0, my + side * ny * 10.0), before, after)
+            o.append((pre, post, side))
+        opts.append(o)
+
+    def evaluate(perm):
+        cur = [(0.0, start, [])]                      # (かかり具合, いまの位置, 向きの並び)
+        for k in perm:
+            nxt = []
+            for entry, exit_, side in opts[k]:
+                c0, e0, ch0 = min(cur, key=lambda t: t[0] + cost(t[1], entry))
+                nxt.append((c0 + cost(e0, entry) + cost(entry, exit_), exit_, ch0 + [side]))
+            cur = nxt
+        if goal is not None:
+            cur = [(c + cost(e, goal), e, ch) for c, e, ch in cur]
+        return min(cur, key=lambda t: t[0])
+
+    n = len(items)
+    if n == 0:
+        return [], [], (cost(start, goal) if goal is not None else 0.0)
+    if n <= max_exact:
+        best = None
+        for perm in itertools.permutations(range(n)):
+            c, _, sides = evaluate(perm)
+            if best is None or c < best[0]:
+                best = (c, list(perm), sides)
+        return best[1], best[2], best[0]
+    # 多いときは、いまの位置からいちばん近いものを順に選ぶ
+    left, pos, order = list(range(n)), start, []
+    while left:
+        k = min(left, key=lambda i: min(cost(pos, e) for e, _, _ in opts[i]))
+        order.append(k)
+        left.remove(k)
+        pos = min(opts[k], key=lambda o: cost(pos, o[0]))[1]
+    c, _, sides = evaluate(order)
+    return order, sides, c

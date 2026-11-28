@@ -71,3 +71,26 @@ def test_goal_and_field_in_mission(tmp_path):
     steps = ms.load_mission(str(f))
     assert steps[0].kind == 'goal' and steps[0].standoff == 1.5
     assert len(ms.load_field(str(f))) == 3
+
+
+def test_plan_order_picks_shortest_order_and_side():
+    # 一直線に並んだチェックポイントを、書いた順（遠い→近い）ではなく近い順に回る
+    items = [('checkpoint', (20.0, -1.5), (20.0, 1.5)), ('checkpoint', (5.0, -1.5), (5.0, 1.5)),
+             ('point', (12.0, 0.0))]
+    order, sides, total = ms.plan_order((0.0, 0.0), items, 2.0, 1.6, goal=(30.0, 0.0))
+    assert order == [1, 2, 0]
+    assert abs(total - 30.0) < 1.0              # ほぼまっすぐ 30 m
+    assert sides[order.index(2)] == 0           # 地点には向きがない（sides は回る順に並ぶ）
+
+
+def test_plan_order_greedy_for_many():
+    items = [('point', (float(k), 0.0)) for k in range(10, 0, -1)]
+    order, _, total = ms.plan_order((0.0, 0.0), items, 2.0, 1.6, max_exact=4)
+    assert [items[k][1][0] for k in order] == [float(k) for k in range(1, 11)]
+    assert abs(total - 10.0) < 1e-6
+
+
+def test_load_order(tmp_path):
+    f = tmp_path / 'm.yaml'
+    f.write_text('order: auto\nroute:\n  - latlon: [35.0, 134.0]\n')
+    assert ms.load_order(str(f)) == 'auto'
