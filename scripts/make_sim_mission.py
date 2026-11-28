@@ -72,8 +72,8 @@ def main():
     ap.add_argument('--heading-deg', type=float, default=90.0, help='sim_test の heading_deg と同じ値にする')
     ap.add_argument('--lat0', type=float, default=DEFAULT_LAT0)
     ap.add_argument('--lon0', type=float, default=DEFAULT_LON0)
-    ap.add_argument('--course', default='checkpoints', choices=['checkpoints', 'trc', 'trc_full'],
-                    help='checkpoints（小さな試験コース）/ trc（鳥取ローバーチャレンジ想定）/ trc_full（＋俯瞰撮影地点）')
+    ap.add_argument('--course', default='checkpoints', choices=['checkpoints', 'trc', 'trc_full', 'trc_auto'],
+                    help='checkpoints（小さな試験コース）/ trc（鳥取ローバーチャレンジ想定）/ trc_full（＋俯瞰撮影地点）/ trc_auto（同じ寄り道を経由地点なしで）')
     a = ap.parse_args()
     path = write_sim_mission(os.path.expanduser(a.out_dir), a.heading_deg, a.lat0, a.lon0, a.course)
     print(f'作りました: {path}')

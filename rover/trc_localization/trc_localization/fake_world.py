@@ -134,6 +134,13 @@ COURSES = {
                            {'latlon_map': TRC_RAMP_SOUTH, 'name': '斜面ゾーンの南'},        # 斜面の横腹を通らない
                            {'checkpoint': [41, 42], 'name': 'CP4'},
                            {'goal_map': TRC_GOAL, 'name': 'ゴール'}]},
+    # 同じ寄り道を、経由地点なしで（高さの地図から、ゆるいスロープを自分で見つけて登り下りする）
+    'trc_auto': {'markers': TRC_MARKERS, 'goal': TRC_GOAL, 'field': TRC_FIELD,
+                 'route': [{'checkpoint': [11, 12], 'name': 'CP1'}, {'checkpoint': [21, 22], 'name': 'CP2'},
+                           {'checkpoint': [31, 32], 'name': 'CP3'},
+                           {'latlon_map': TRC_OVERVIEW, 'name': '俯瞰撮影地点'},
+                           {'checkpoint': [41, 42], 'name': 'CP4'},
+                           {'goal_map': TRC_GOAL, 'name': 'ゴール'}]},
 }
 
 
