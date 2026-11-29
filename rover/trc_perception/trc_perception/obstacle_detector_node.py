@@ -14,6 +14,13 @@
   /terrain/points            sensor_msgs/PointCloud2  地形の点（地面＋急な斜面。岩などの物は除く）。高さの地図を作るのに使う
   /lidar/degenerate          std_msgs/Bool            点群に手がかり（地面以外の物）がほとんどない
                                                       （LiDAR オドメトリが前後・左右の動きを読めない。odom_to_twist が使う）
+  /obstacles/static          sensor_msgs/PointCloud2  障害物の点から、動いている物の点を除いたもの（地図に書きためる用）
+  /obstacles/moving          sensor_msgs/PointCloud2  動いている物（ほかのチームのローバーなど）。1 点が 1 台で、
+                                                      フィールドは x, y（中心）, vx, vy（速さ [m/s]、base_link の向き）,
+                                                      radius [m], id
+  /obstacles/moving_markers  visualization_msgs/MarkerArray 動いている物の表示（円柱と、速さの矢印）
+
+動く物（tracker.py）: 障害物の点を odom 座標でかたまりに分けて追いかけ、動いているかたまりを見分ける。
 
 砂地の対策:
   - 傾きの補正：坂で車体が傾くと、平らな地面まで斜めの壁に見える。IMU の重力の向きで点群を水平に直してから判定する
@@ -34,13 +41,15 @@ from rclpy.node import Node
 from rclpy.time import Time
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2 as pc2
-from geometry_msgs.msg import Vector3Stamped
+from geometry_msgs.msg import Point, Vector3Stamped
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Bool, Float32
 from tf2_ros import Buffer, TransformException, TransformListener
-from visualization_msgs.msg import Marker
+from sensor_msgs.msg import PointField
+from visualization_msgs.msg import Marker, MarkerArray
 
 from trc_perception import obstacle_math as om
+from trc_perception import tracker as tk
 
 
 class ObstacleDetector(Node):
@@ -78,6 +87,15 @@ class ObstacleDetector(Node):
         self.min_feature_points = int(self.declare_parameter('min_feature_points', 100).value)
         self.feature_scans = int(self.declare_parameter('feature_scans', 5).value)
         self.degenerate = False
+        self.track_moving = bool(self.declare_parameter('track_moving', True).value)
+        td = tk.TrackerParams()
+        self.tracker = tk.MovingTracker(tk.TrackerParams(
+            moving_speed=float(self.declare_parameter('moving_speed', td.moving_speed).value),
+            max_extent=float(self.declare_parameter('moving_max_extent', td.max_extent).value),
+        ))
+        self.moving_ids = set()
+        self.track_range = float(self.declare_parameter('track_range', 12.0).value)
+        self.track_max_tilt = float(self.declare_parameter('track_max_tilt', 6.0).value)
         self.feature_run = 0
         self.gravity = None              # 車体座標の重力の向き（ならしたもの）
         self.imu_rotation = None
@@ -94,12 +112,15 @@ class ObstacleDetector(Node):
         self.tilt_pub = self.create_publisher(Vector3Stamped, '/terrain/tilt', 10)
         self.degenerate_pub = self.create_publisher(Bool, '/lidar/degenerate', 10)
         self.terrain_pub = self.create_publisher(PointCloud2, '/terrain/points', 5)
+        self.static_pub = self.create_publisher(PointCloud2, '/obstacles/static', 5)
+        self.moving_pub = self.create_publisher(PointCloud2, '/obstacles/moving', 5)
+        self.moving_marker_pub = self.create_publisher(MarkerArray, '/obstacles/moving_markers', 5)
         self.create_subscription(PointCloud2, 'pointcloud', self.on_cloud, 5)
         if self.level_with_imu:
             self.create_subscription(Imu, 'imu', self.on_imu, 50)
 
         self.was_stop = False
-        self.slow_warned = False
+        self.slow_stats = [0, 0, 0.0, time.monotonic()]      # 回数, 100 ms 超え, 最大 [s], 前に知らせた時刻
         self.get_logger().info(
             f'障害物検出: 地面から {self.params.height_threshold:.2f} m 以上を障害物、'
             f'前方 {self.corridor_width:.1f} m 幅で {self.stop_distance:.1f} m 以内なら停止信号')
@@ -165,11 +186,27 @@ class ObstacleDetector(Node):
         obs_mask &= ~(steep_mask & near)
         obstacles = pts[obs_mask]
         steep = steep_mask[obs_mask]
-        if self.persist.scans > 1:
-            fixed = self.lookup_fixed(msg.header.stamp)
-            if fixed is not None:
-                keep = self.persist.apply(om.transform_points(obstacles, *fixed))
-                obstacles, steep = obstacles[keep], steep[keep]
+        fixed = self.lookup_fixed(msg.header.stamp) if (self.persist.scans > 1 or self.track_moving) else None
+        if self.persist.scans > 1 and fixed is not None:
+            keep = self.persist.apply(om.transform_points(obstacles, *fixed))
+            obstacles, steep = obstacles[keep], steep[keep]
+        # 動いている物：急な斜面でない点を odom 座標で追いかける
+        moving_mask = np.zeros(len(obstacles), dtype=bool)
+        movers = []
+        if self.track_moving and fixed is not None:
+            t_scan = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            # 遠い物は点がまばらで、中心がふらついて「動いている」と間違えやすいので、中心が track_range 以内だけ
+            # かたまりの大きさの上限より外の点は、範囲内に中心がある物に入り得ないので最初から除く（軽くする）
+            reach = self.track_range + self.tracker.p.max_extent
+            solid = np.nonzero(~steep & (np.hypot(obstacles[:, 0], obstacles[:, 1]) <= reach))[0]
+            # 坂の上では、稜線や斜面のふちが車体と一緒に動いて見え、動く物と間違えた（trc-dev、台地への上り）。
+            # 車体が track_max_tilt 度より傾いている間は、新しく「動いている」にしない
+            self.tracker.allow_new = math.degrees(max(abs(roll), abs(pitch))) <= self.track_max_tilt
+            self.tracker.update(om.transform_points(obstacles[solid], *fixed)[:, :2], t_scan,
+                                origin=fixed[1], max_range=self.track_range)
+            sub = self.tracker.moving_mask(len(solid), t_scan)
+            moving_mask[solid[sub]] = True
+            movers = self.movers_in_base(self.tracker.moving_tracks(t_scan), fixed)
 
         # 前方の帯（安全停止）は、ぶつかる物だけで判断する。急な斜面は経路計画で避ける
         dist = om.front_distance(obstacles[~steep], self.corridor_width, self.corridor_length,
@@ -179,7 +216,11 @@ class ObstacleDetector(Node):
         header = msg.header
         header.frame_id = self.base_frame
 
+        # 動いている物を先に出す（local_planner が同じ時刻の点と組み合わせられるように）
+        self.moving_pub.publish(self.moving_cloud(header, movers))
+        self.moving_marker_pub.publish(self.moving_markers(header, movers))
         self.obs_pub.publish(pc2.create_cloud_xyz32(header, obstacles.astype(np.float32)))
+        self.static_pub.publish(pc2.create_cloud_xyz32(header, obstacles[~moving_mask].astype(np.float32)))
         if self.publish_ground:
             self.ground_pub.publish(pc2.create_cloud_xyz32(header, pts[ground_mask].astype(np.float32)))
         self.terrain_pub.publish(pc2.create_cloud_xyz32(header, pts[ground_mask | steep_mask].astype(np.float32)))
@@ -199,10 +240,69 @@ class ObstacleDetector(Node):
                 self.get_logger().info('前方が空きました')
             self.was_stop = stop
 
+        # 処理時間：100 ms（点群の間隔）を超えた回数と最大を、30 秒ごとにまとめて知らせる
         elapsed = time.perf_counter() - t0
-        if elapsed > 0.1 and not self.slow_warned:
-            self.get_logger().warn(f'1 回の処理に {elapsed * 1000:.0f} ms かかっています（点群は 10 Hz）')
-            self.slow_warned = True
+        self.slow_stats[0] += 1
+        if elapsed > 0.1:
+            self.slow_stats[1] += 1
+        self.slow_stats[2] = max(self.slow_stats[2], elapsed)
+        now = time.monotonic()
+        if now - self.slow_stats[3] >= 30.0:
+            n, slow, worst, _ = self.slow_stats
+            if slow:
+                self.get_logger().warn(f'処理が点群の間隔（100 ms）を超えました: {n} 回中 {slow} 回、最大 {worst * 1000:.0f} ms')
+            self.slow_stats = [0, 0, 0.0, now]
+
+    def movers_in_base(self, tracks, fixed):
+        """動いているトラックを base_link 座標の (x, y, vx, vy, radius, id) に直す。"""
+        rot, trans = fixed                      # base_link → odom
+        out = []
+        for tr in tracks:
+            c = rot.T @ (np.array([tr.center[0], tr.center[1], trans[2]]) - trans)
+            v = rot.T @ np.array([tr.velocity[0], tr.velocity[1], 0.0])
+            out.append((float(c[0]), float(c[1]), float(v[0]), float(v[1]), float(tr.radius), float(tr.id)))
+        for m in out:                           # 同じ物は 1 回だけ知らせる（見え隠れで何度も出さない）
+            if int(m[5]) not in self.moving_ids:
+                self.get_logger().info(f'動いている物を見つけました（{math.hypot(m[0], m[1]):.1f} m 先、'
+                                       f'{math.hypot(m[2], m[3]):.2f} m/s、番号 {int(m[5])}）')
+                self.moving_ids.add(int(m[5]))
+        if len(self.moving_ids) > 1000:
+            self.moving_ids = {i for i in self.moving_ids if i > max(self.moving_ids) - 500}
+        return out
+
+    @staticmethod
+    def moving_cloud(header, movers):
+        fields = [PointField(name=n, offset=4 * i, datatype=PointField.FLOAT32, count=1)
+                  for i, n in enumerate(('x', 'y', 'vx', 'vy', 'radius', 'id'))]
+        return pc2.create_cloud(header, fields, [tuple(m) for m in movers])
+
+    @staticmethod
+    def moving_markers(header, movers):
+        arr = MarkerArray()
+        clear = Marker()
+        clear.header = header
+        clear.action = Marker.DELETEALL
+        arr.markers.append(clear)
+        for x, y, vx, vy, r, i in movers:
+            body = Marker()
+            body.header = header
+            body.ns, body.id, body.type, body.action = 'moving', int(i) * 2, Marker.CYLINDER, Marker.ADD
+            body.pose.position.x, body.pose.position.y, body.pose.position.z = x, y, 0.3
+            body.pose.orientation.w = 1.0
+            body.scale.x = body.scale.y = 2.0 * r
+            body.scale.z = 0.6
+            body.color.r, body.color.g, body.color.b, body.color.a = 1.0, 0.1, 0.8, 0.5
+            arrow = Marker()
+            arrow.header = header
+            arrow.ns, arrow.id, arrow.type, arrow.action = 'moving', int(i) * 2 + 1, Marker.ARROW, Marker.ADD
+            a, b = Point(), Point()
+            a.x, a.y, a.z = x, y, 0.7
+            b.x, b.y, b.z = x + 3.0 * vx, y + 3.0 * vy, 0.7       # 3 秒後の位置
+            arrow.points = [a, b]
+            arrow.scale.x, arrow.scale.y, arrow.scale.z = 0.08, 0.2, 0.2
+            arrow.color.r, arrow.color.g, arrow.color.b, arrow.color.a = 1.0, 0.1, 0.8, 1.0
+            arr.markers += [body, arrow]
+        return arr
 
     def update_degenerate(self, n: int):
         want = n < self.min_feature_points if not self.degenerate else n < 2 * self.min_feature_points

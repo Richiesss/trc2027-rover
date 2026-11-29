@@ -11,6 +11,11 @@
 
 座標はすべて base_link（前 x・左 y、原点はいまのローバーの中心）。
 障害物は (M, 2) の点、目標は base_link での (x, y)。
+
+動く物（ほかのチームのローバー）: moving に (K, 5) の [x, y, vx, vy, radius] を渡すと、
+予測の各時刻 t での位置 (x + vx t, y + vy t) と比べ、robot_radius + radius + moving_margin
+（先ほど不確かなので moving_growth × t を足す）より近づく候補を捨てる。
+threat() は「その場で止まっていても、ぶつかられそうか」、evade() は、そのときに離れる指令（後退も含む）を選ぶ。
 """
 
 import math
@@ -38,6 +43,9 @@ class DwaParams:
     w_heading: float = 0.5        # 　　　　　　向き
     w_clearance: float = 0.4      # 　　　　　　余裕
     w_speed: float = 0.2          # 　　　　　　速さ
+    moving_margin: float = 0.5    # 動く物との間に空ける距離 [m]（止まった物より広く）
+    moving_growth: float = 0.1    # 予測の先ほど、これ × 秒 だけ余裕を広げる [m/s]
+    moving_horizon: float = 4.0   # 動く物の動きを何秒先まで信じるか [s]
 
 
 @dataclass
@@ -78,8 +86,72 @@ def front_blocked(obstacles: np.ndarray, pose, p: DwaParams, margin: float = Non
     return bool(np.any((fx >= p.front_offset) & (fx <= reach) & (np.abs(fy) <= p.corridor_width / 2.0)))
 
 
-def plan(obstacles: np.ndarray, goal, p: DwaParams = DwaParams()) -> Plan:
-    """いま出すべき (v, w) を選ぶ。前に進める候補がなければ feasible=False（v=0）。"""
+def moving_gap(traj: np.ndarray, moving: np.ndarray, p: DwaParams, dt: float = None) -> float:
+    """通り道 traj（時刻 dt, 2dt, ...）と、動く物の予測位置との、いちばん狭い「すき間」[m]。
+
+    すき間 = 中心どうしの距離 − (robot_radius + radius + moving_growth × t)。負ならぶつかる。
+    """
+    if moving is None or len(moving) == 0 or len(traj) == 0:
+        return float('inf')
+    dt = p.dt if dt is None else dt
+    t = dt * np.arange(1, len(traj) + 1)
+    t = np.minimum(t, p.moving_horizon)
+    mx = moving[None, :, 0] + moving[None, :, 2] * t[:, None]
+    my = moving[None, :, 1] + moving[None, :, 3] * t[:, None]
+    d = np.hypot(traj[:, None, 0] - mx, traj[:, None, 1] - my)
+    gap = d - (p.robot_radius + moving[None, :, 4] + p.moving_growth * t[:, None])
+    return float(gap.min())
+
+
+def threat(moving: np.ndarray, p: DwaParams = DwaParams(), within: float = 3.0,
+           min_closing: float = 0.1) -> bool:
+    """いまの場所に止まっていても、within 秒以内に動く物が moving_margin より近づくか。
+
+    こちらへ min_closing [m/s] 以上の速さで近づいてくる物だけを見る（並んで走る・離れていく物は脅威でない）。
+    """
+    if moving is None or len(moving) == 0:
+        return False
+    moving = np.asarray(moving, dtype=float)
+    r = np.hypot(moving[:, 0], moving[:, 1])
+    closing = -(moving[:, 0] * moving[:, 2] + moving[:, 1] * moving[:, 3]) / np.maximum(r, 1e-6)
+    moving = moving[closing >= min_closing]
+    if len(moving) == 0:
+        return False
+    n = max(1, int(round(within / p.dt)))
+    still = np.zeros((n, 3))
+    return moving_gap(still, moving, p) < p.moving_margin
+
+
+def evade(obstacles: np.ndarray, moving: np.ndarray, p: DwaParams = DwaParams(),
+          reverse_speed: float = 0.3) -> Plan:
+    """動く物から離れる指令を選ぶ（後ろへ下がるのも候補）。止まった物にはぶつからないものの中で、
+    動く物とのすき間がいちばん広いもの。"""
+    obstacles = np.asarray(obstacles, dtype=float).reshape(-1, 2)
+    horizon = min(p.horizon, 3.0)
+    best = None
+    speeds = list(np.linspace(-reverse_speed, p.max_speed, 7)) + [0.0]
+    for v in speeds:
+        for w in np.linspace(-p.max_yaw_rate, p.max_yaw_rate, 9):
+            traj = rollout(v, w, horizon, p.dt)
+            if len(obstacles):
+                d = np.hypot(traj[:, None, 0] - obstacles[None, :, 0], traj[:, None, 1] - obstacles[None, :, 1])
+                if float(d.min()) < p.robot_radius + 0.1:
+                    continue
+            gap = moving_gap(traj, moving, p)
+            score = gap - 0.05 * abs(w)            # 同じなら、あまり回らないもの
+            if best is None or score > best[0]:
+                best = (score, v, w, traj, gap)
+    if best is None:
+        return Plan(0.0, 0.0, np.zeros((0, 3)), False, 0.0)
+    _, v, w, traj, gap = best
+    return Plan(float(v), float(w), traj, True, gap)
+
+
+def plan(obstacles: np.ndarray, goal, p: DwaParams = DwaParams(), moving: np.ndarray = None) -> Plan:
+    """いま出すべき (v, w) を選ぶ。前に進める候補がなければ feasible=False（v=0）。
+
+    moving: 動く物 (K, 5) [x, y, vx, vy, radius]（base_link）。予測の位置に近づく候補を捨てる。
+    """
     goal = np.asarray(goal, dtype=float)
     obstacles = np.asarray(obstacles, dtype=float).reshape(-1, 2)
     d0 = float(np.hypot(*goal))
@@ -100,6 +172,11 @@ def plan(obstacles: np.ndarray, goal, p: DwaParams = DwaParams()) -> Plan:
                     continue
             else:
                 clearance = p.clearance_cap + p.robot_radius
+            if moving is not None and len(moving):
+                gap = moving_gap(traj, moving, p)
+                if gap < p.moving_margin:
+                    continue
+                clearance = min(clearance, gap + p.robot_radius)
             end = traj[-1]
             # 目標を行き過ぎる候補は、目標に一番近づいた所で評価する
             dist = np.hypot(goal[0] - traj[:, 0], goal[1] - traj[:, 1])

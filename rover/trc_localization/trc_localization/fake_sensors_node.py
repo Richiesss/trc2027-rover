@@ -25,6 +25,11 @@
   登り坂・やわらかい砂ではタイヤが空転して、指令どおりに進まない。
   転倒・転落したら「転倒しました」「転落しました」とログに出して止まる。
 
+ほかのチームのローバー（動く障害物。fake_rovers.py）:
+  rovers:="ax,ay,bx,by,速さ,出発時刻; ..."（map 座標）。a と b の間を行ったり来たりする 1.0×0.8×0.6 m の箱。
+  出発時刻は、このローバーが最初に動き出してからの秒数。点群に映り、/fake/robot に箱を出す。
+  /fake/rover_distance（std_msgs/Float64）に、いちばん近いローバーまでの中心どうしの距離を出す（10 Hz）。
+
 drive_mode:=cmd_vel のときは /cmd_vel（geometry_msgs/Twist）の速度指令どおりに動く。
 
 あわせて /fake/truth（NavSatFix）に本当の位置を出すので、
@@ -40,12 +45,13 @@ from geometry_msgs.msg import PoseStamped, Twist
 from nav_msgs.msg import Odometry, Path
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from std_msgs.msg import String
+from std_msgs.msg import Float64, String
 from visualization_msgs.msg import Marker, MarkerArray
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import Imu, NavSatFix, NavSatStatus, PointCloud2, PointField
 
+from trc_localization import fake_rovers as fr
 from trc_localization import fake_terrain as ft
 from trc_localization import fake_world
 from trc_localization import heading_math as hm
@@ -140,6 +146,10 @@ class FakeSensors(Node):
         self.ground_mode = self.declare_parameter('ground_mode', 'fixed').value
         if self.ground_mode not in ('fixed', 'resample'):
             raise ValueError(f'ground_mode は fixed か resample: {self.ground_mode}')
+        # ほかのチームのローバー（map 座標）
+        self.rovers = fr.parse_rovers(self.declare_parameter('rovers', '').value)
+        self.rover_body = fr.body_points(np.random.default_rng(5))
+        self.move_start = None                # このローバーが最初に動き出した時刻（ほかのローバーの時計の 0）
         self.sandy = (not self.terrain.flat) or self.sand.slip > 0.0 or bool(self.sand.soft_sand) \
             or self.dust_rate > 0.0
 
@@ -161,6 +171,9 @@ class FakeSensors(Node):
         self.view_3d = bool(self.declare_parameter('view_3d', True).value)
         self.robot_pub = self.create_publisher(MarkerArray, '/fake/robot', 10)
         self.cloud_map_pub = self.create_publisher(PointCloud2, '/fake/cloud_map', 5)
+        self.rover_dist_pub = self.create_publisher(Float64, '/fake/rover_distance', 10)
+        if self.rovers:
+            self.get_logger().info(f'ほかのローバー {len(self.rovers)} 台')
         self.truth_path = Path()
         self.truth_path.header.frame_id = 'map'
 
@@ -258,6 +271,8 @@ class FakeSensors(Node):
             self.check_alive()
         self.t += dt
         self.tick += 1
+        if self.move_start is None and abs(v) > 0.05:
+            self.move_start = self.t
         now = clock_now.to_msg()
 
         imu = Imu()                                 # 50 Hz
@@ -282,6 +297,11 @@ class FakeSensors(Node):
             self.cloud_pub.publish(self.to_cloud(pts, now, 'unilidar_lidar'))
             if self.view_3d and self.tick % 10 == 0:    # 5 Hz
                 self.publish_view(pts, now)
+
+        if self.tick % 5 == 0 and self.rovers:          # 10 Hz
+            x, y = self.enu_to_map(self.e, self.n)
+            d = min(math.hypot(rx - x, ry - y) for rx, ry, _ in self.rover_poses())
+            self.rover_dist_pub.publish(Float64(data=d))
 
         if self.tick % 5 == 0 and self.publish_odom:    # 10 Hz
             # オドメトリ座標 = スタート地点・スタート時の向きが基準
@@ -342,6 +362,27 @@ class FakeSensors(Node):
                 del self.truth_path.poses[0]
             self.truth_path.header.stamp = now
             self.truth_path_pub.publish(self.truth_path)
+
+    def rover_poses(self):
+        """ほかのローバーのいまの (x, y, 向き)（map 座標）。"""
+        t = 0.0 if self.move_start is None else self.t - self.move_start
+        return [r.pose(t) for r in self.rovers]
+
+    def rover_points(self):
+        """ほかのローバーの車体の点（world = ENU 座標、地面の上）。"""
+        if not self.rovers:
+            return np.empty((0, 3))
+        c, s = math.cos(self.heading0), math.sin(self.heading0)   # map → ENU
+        parts = []
+        for x, y, yaw in self.rover_poses():
+            e, n = c * x - s * y, s * x + c * y
+            p = fr.place(self.rover_body, e, n, yaw + self.heading0)
+            p[:, 2] += float(self.terrain.height(e, n))
+            # 実際の LiDAR のように、遠いほど当たる点が少ない（3 m より遠いと 1/r^2 で減る）
+            r = math.hypot(e - self.e, n - self.n)
+            keep = min(1.0, (3.0 / max(r, 0.1)) ** 2)
+            parts.append(p[self.rng.random(len(p)) < keep])
+        return np.vstack(parts)
 
     def body_rotation(self):
         return ft.rotation(self.yaw, self.pitch, self.roll)
@@ -446,7 +487,20 @@ class FakeSensors(Node):
         text.color.r, text.color.g, text.color.b, text.color.a = 1.0, 1.0, 1.0, 1.0
         text.text = (f'高さ {self.z:+.2f} m  前後 {math.degrees(-self.pitch):+.0f}°  左右 {math.degrees(self.roll):+.0f}°'
                      f'  空転 {self.slip_now * 100:.0f}%' + (f'  {self.dead}' if self.dead else ''))
-        self.robot_pub.publish(MarkerArray(markers=[body, arrow, text]))
+        markers = [body, arrow, text]
+        for i, (x, y, yaw) in enumerate(self.rover_poses()):
+            c, s = math.cos(self.heading0), math.sin(self.heading0)
+            m = Marker()
+            m.header = body.header
+            m.ns, m.id, m.type, m.action = 'other_rovers', i, Marker.CUBE, Marker.ADD
+            m.pose.position.x, m.pose.position.y = float(x), float(y)
+            m.pose.position.z = float(self.terrain.height(c * x - s * y, s * x + c * y)) + fr.HEIGHT / 2
+            _, _, qz, qw = hm.quaternion_from_yaw(yaw)
+            m.pose.orientation.z, m.pose.orientation.w = qz, qw
+            m.scale.x, m.scale.y, m.scale.z = fr.LENGTH, fr.WIDTH, fr.HEIGHT
+            m.color.r, m.color.g, m.color.b, m.color.a = 0.2, 0.5, 1.0, 0.9
+            markers.append(m)
+        self.robot_pub.publish(MarkerArray(markers=markers))
 
     def make_cloud_points(self):
         if self.sandy or self.realistic_cloud:
@@ -455,7 +509,7 @@ class FakeSensors(Node):
                                      np.array([self.e, self.n, self.z]), self.body_rotation(),
                                      self.lidar_x, self.lidar_z, self.cloud_min_range,
                                      self.cloud_max_range, self.cloud_points, self.cloud_noise, self.rng,
-                                     extra=self.dust.step(self.e, self.n))
+                                     extra=np.vstack([self.dust.step(self.e, self.n), self.rover_points()]))
             return pts
         return fake_world.scan(self.world, self.ground, self.e, self.n, self.yaw,
                                self.lidar_x, self.lidar_z, self.cloud_min_range,

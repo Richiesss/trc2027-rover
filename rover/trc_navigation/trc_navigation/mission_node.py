@@ -18,6 +18,7 @@
 """
 
 import math
+import traceback
 import os
 
 import rclpy
@@ -173,12 +174,28 @@ class MissionNode(Node):
         except Exception as e:                       # noqa: BLE001
             self.get_logger().error(f'緯度・経度の変換に失敗しました: {e}')
             return                                   # 時間切れで、同じ点をもう一度頼む
+        # 返事の取り違え（前の点の答えがもう一度届く）が trc_rovers・sand_course で起きた。
+        # 直前の点との距離が、緯度・経度から求めた距離と合わなければ、はじめから直し直す
+        if i > 0 and not ms.same_distance(conv['points'][i - 1], conv['points'][i], conv['xy'][i - 1], (p.x, p.y)):
+            conv['restarts'] = conv.get('restarts', 0) + 1
+            if conv['restarts'] <= 10:
+                self.get_logger().warn(f'fromLL の答え（{i + 1} 点目）が前の点との距離と合わないので、'
+                                       f'はじめから直し直します（{conv["restarts"]} 回目）')
+                conv['xy'] = [None] * len(conv['points'])
+                conv['index'] = 0
+                self.send_conversion()
+                return
+            self.get_logger().error('fromLL の答えが何度やっても合いません。そのまま使います')
         conv['xy'][i] = (p.x, p.y)
         conv['index'] += 1
         if conv['index'] < len(conv['points']):
             self.send_conversion()
         else:
-            self.build_route(conv['xy'])
+            try:
+                self.build_route(conv['xy'])
+            except Exception:                        # noqa: BLE001  サービスの返事の中の例外は表に出ないので、ここで出す
+                self.get_logger().error('ウェイポイントを作れませんでした:\n' + traceback.format_exc())
+                raise
 
     def build_route(self, xy):
         """map 座標に直した点から、経路計画に渡すウェイポイントを作る。"""

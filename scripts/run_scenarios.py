@@ -11,6 +11,7 @@
   位置誤差 : 推定位置と本当の位置の差（平均・最大）
   向き誤差 : 推定の向き（/odometry/global）と本当の向きの差の最大
   安全停止 : 安全停止がかかった回数
+  他ローバー: ほかのチームのローバー（動く障害物）との中心どうしの最短距離。1.0 m 未満なら接触で不合格
   転倒・転落: 砂地のシナリオで、車体が転倒したり、くぼみに落ちたりしたら不合格
 結果は ~/trc2027/logs/scenarios_<日時>.md と .csv に保存する。
 """
@@ -31,6 +32,7 @@ from pathlib import Path
 import numpy as np
 
 ROBOT_RADIUS = 0.45
+ROVER_CONTACT = 1.0                 # ほかのローバーと中心どうしがこれより近ければ接触（どちらも半径約 0.5 m）
 
 
 @dataclass
@@ -98,6 +100,23 @@ SCENARIOS = [
     Scenario('trc_shuffled', '本番想定：順番をばらばらに書いたミッションを、回る順番と向きを自動で決めて回る（＋台地の上）',
              {'layout': 'trc', 'terrain': 'trc', 'slip': '0.15'}, course='trc_shuffled', timeout=1800.0,
              max_pos_err=1.0),
+    # --- ほかのチームのローバー（動く障害物。fake_rovers.py）---
+    Scenario('rover_cross', 'ほかのローバーが通り道を横切る（9 m 先を左右に 0.4 m/s で往復）',
+             {'layout': 'open', 'rovers': '9,-6,9,6,0.4,5'}, timeout=200.0),
+    Scenario('rover_headon', 'ほかのローバーが正面から来る（同じ線の上を 0.3 m/s で往復）',
+             {'layout': 'open', 'rovers': '15,0,2,0,0.3,0'}, timeout=200.0),
+    Scenario('rover_parked', 'ほかのローバーが通り道の 9 m 先に止まっている',
+             {'layout': 'open', 'rovers': '9,0,9,0,0,0'}, timeout=200.0),
+    Scenario('rover_follow', '前を同じ向きにゆっくり（0.2 m/s）走るローバーがいる',
+             {'layout': 'open', 'rovers': '4,0,30,0,0.2,0'}, timeout=240.0),
+    Scenario('rover_two', '2 台が別々に横切る（7 m 先と 12 m 先）',
+             {'layout': 'open', 'rovers': '7,-5,7,5,0.35,3; 12,6,12,-6,0.45,8'}, timeout=240.0),
+    Scenario('rover_fast', 'こちらより速い（0.6 m/s）ローバーが 2 台、斜めに横切る',
+             {'layout': 'open', 'rovers': '5,-6,9,6,0.6,2; 14,7,10,-7,0.6,6'}, timeout=240.0),
+    Scenario('trc_rovers', '本番想定：trc_auto のコースを、ほかのチームのローバー 3 台が走る中で',
+             {'layout': 'trc', 'terrain': 'trc', 'slip': '0.15',
+              'rovers': '8,-10,16,2,0.3,0; 34,-6,34,14,0.3,20; 25,18,8,10,0.25,40'},
+             course='trc_auto', timeout=1800.0, max_pos_err=1.0),
     Scenario('sand_course', '砂地：砂丘・空転・舞う砂の中で、チェックポイント 2 つを回る',
              {'layout': 'checkpoints', 'terrain': 'dunes', 'slip': '0.15', 'dust': '1.0'},
              course='checkpoints', timeout=300.0),
@@ -115,6 +134,12 @@ def stop_leftovers():
     time.sleep(2.0)
     subprocess.run(['pkill', '-u', me, '-KILL', '-f', NODE_PATTERN], check=False)
     time.sleep(0.5)
+    # 止めたノードの共有メモリ（/dev/shm/fastrtps_*）が残ると、次のノードが通信できずに止まることがある。
+    # fastdds shm clean は、どのプロセスも使っていないものだけを消す（この試験自身のものは残る）
+    try:
+        subprocess.run(['fastdds', 'shm', 'clean'], check=False, capture_output=True, timeout=20)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        pass
 
 
 def warn_other_users():
@@ -181,7 +206,11 @@ class Monitor:
             node.create_subscription(PointCloud2, '/fake/obstacles', self.on_objects,
                                      QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)),
             node.create_subscription(String, '/fake/event', self.on_event, 10),
+            node.create_subscription(Float64, '/fake/rover_distance', self.on_rover, 20),
         ]
+        self.rover_min = float('inf')
+        self.rover_contacts = 0
+        self.rover_touching = False
         self.start = time.monotonic()
         self.start_wall = time.time()
         self.end_reason = None
@@ -200,6 +229,13 @@ class Monitor:
         from sensor_msgs_py import point_cloud2 as pc2
         pts = pc2.read_points_numpy(msg, field_names=('x', 'y'))
         self.objects = np.asarray(pts, dtype=float).reshape(-1, 2)
+
+    def on_rover(self, msg):
+        self.rover_min = min(self.rover_min, msg.data)
+        touching = msg.data < ROVER_CONTACT
+        if touching and not self.rover_touching:
+            self.rover_contacts += 1
+        self.rover_touching = touching
 
     def on_event(self, msg):
         if self.dead is None:
@@ -379,6 +415,8 @@ def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float):
         problems.append(f'安全停止 {mon.safety_count} 回 > {sc.max_safety_stops} 回')
     if not math.isnan(clear) and clear < ROBOT_RADIUS:
         problems.append(f'接触（{clear:.2f} m）')
+    if mon.rover_contacts:
+        problems.append(f'ほかのローバーに接触 {mon.rover_contacts} 回（最短 {mon.rover_min:.2f} m）')
     if np.nanmax(pe) > sc.max_pos_err:
         problems.append(f'位置誤差 {np.nanmax(pe):.2f} m > {sc.max_pos_err} m')
     return {
@@ -393,6 +431,7 @@ def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float):
         'pos_err_max_m': round(float(np.nanmax(pe)), 3),
         'yaw_err_max_deg': round(ye, 1),
         'safety_stops': mon.safety_count,
+        'rover_min_m': round(mon.rover_min, 2) if math.isfinite(mon.rover_min) else '',
         'stuck': mon.stuck,
         'log': str(log_path),
     }
@@ -435,6 +474,7 @@ def main():
             print(f'    → {r["result"]}  到着 {r["time_s"] or "-"} s  最接近 {r["clearance_m"]} m  '
                   f'位置誤差 平均 {r["pos_err_mean_m"]} / 最大 {r["pos_err_max_m"]} m  '
                   f'向き誤差 最大 {r["yaw_err_max_deg"]}°  安全停止 {r["safety_stops"]} 回'
+                  + (f'  他ローバー 最短 {r["rover_min_m"]} m' if r['rover_min_m'] != '' else '')
                   + (f'  通過 {r["checkpoints"]}' if r['checkpoints'] else '')
                   + (f'\n      採点の目安：{r["score"]}' if r['score'] else '')
                   + (f'  （{r["problems"]}）' if r['problems'] else ''), flush=True)

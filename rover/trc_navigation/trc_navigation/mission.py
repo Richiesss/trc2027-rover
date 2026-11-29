@@ -294,3 +294,14 @@ def plan_order(start: XY, items, before: float, after: float, goal: XY = None, c
         pos = min(opts[k], key=lambda o: cost(pos, o[0]))[1]
     c, _, sides = evaluate(order)
     return order, sides, c
+
+
+def same_distance(ll_a, ll_b, xy_a, xy_b, tol: float = 0.3, rel: float = 0.01) -> bool:
+    """緯度・経度 2 点の距離と、map 座標に直した 2 点の距離が合っているか（回転・平行移動では距離は変わらない）。"""
+    lat0 = math.radians((ll_a[0] + ll_b[0]) / 2.0)
+    r = 6378137.0
+    dn = math.radians(ll_b[0] - ll_a[0]) * r
+    de = math.radians(ll_b[1] - ll_a[1]) * r * math.cos(lat0)
+    d_ll = math.hypot(de, dn)
+    d_xy = math.hypot(xy_b[0] - xy_a[0], xy_b[1] - xy_a[1])
+    return abs(d_ll - d_xy) <= tol + rel * d_ll
