@@ -95,6 +95,7 @@ class ObstacleDetector(Node):
         ))
         self.moving_ids = set()
         self.track_range = float(self.declare_parameter('track_range', 12.0).value)
+        self.track_max_tilt = float(self.declare_parameter('track_max_tilt', 6.0).value)
         self.feature_run = 0
         self.gravity = None              # 車体座標の重力の向き（ならしたもの）
         self.imu_rotation = None
@@ -119,7 +120,7 @@ class ObstacleDetector(Node):
             self.create_subscription(Imu, 'imu', self.on_imu, 50)
 
         self.was_stop = False
-        self.slow_warned = False
+        self.slow_stats = [0, 0, 0.0, time.monotonic()]      # 回数, 100 ms 超え, 最大 [s], 前に知らせた時刻
         self.get_logger().info(
             f'障害物検出: 地面から {self.params.height_threshold:.2f} m 以上を障害物、'
             f'前方 {self.corridor_width:.1f} m 幅で {self.stop_distance:.1f} m 以内なら停止信号')
@@ -198,6 +199,9 @@ class ObstacleDetector(Node):
             # かたまりの大きさの上限より外の点は、範囲内に中心がある物に入り得ないので最初から除く（軽くする）
             reach = self.track_range + self.tracker.p.max_extent
             solid = np.nonzero(~steep & (np.hypot(obstacles[:, 0], obstacles[:, 1]) <= reach))[0]
+            # 坂の上では、稜線や斜面のふちが車体と一緒に動いて見え、動く物と間違えた（trc-dev、台地への上り）。
+            # 車体が track_max_tilt 度より傾いている間は、新しく「動いている」にしない
+            self.tracker.allow_new = math.degrees(max(abs(roll), abs(pitch))) <= self.track_max_tilt
             self.tracker.update(om.transform_points(obstacles[solid], *fixed)[:, :2], t_scan,
                                 origin=fixed[1], max_range=self.track_range)
             sub = self.tracker.moving_mask(len(solid), t_scan)
@@ -236,10 +240,18 @@ class ObstacleDetector(Node):
                 self.get_logger().info('前方が空きました')
             self.was_stop = stop
 
+        # 処理時間：100 ms（点群の間隔）を超えた回数と最大を、30 秒ごとにまとめて知らせる
         elapsed = time.perf_counter() - t0
-        if elapsed > 0.1 and not self.slow_warned:
-            self.get_logger().warn(f'1 回の処理に {elapsed * 1000:.0f} ms かかっています（点群は 10 Hz）')
-            self.slow_warned = True
+        self.slow_stats[0] += 1
+        if elapsed > 0.1:
+            self.slow_stats[1] += 1
+        self.slow_stats[2] = max(self.slow_stats[2], elapsed)
+        now = time.monotonic()
+        if now - self.slow_stats[3] >= 30.0:
+            n, slow, worst, _ = self.slow_stats
+            if slow:
+                self.get_logger().warn(f'処理が点群の間隔（100 ms）を超えました: {n} 回中 {slow} 回、最大 {worst * 1000:.0f} ms')
+            self.slow_stats = [0, 0, 0.0, now]
 
     def movers_in_base(self, tracks, fixed):
         """動いているトラックを base_link 座標の (x, y, vx, vy, radius, id) に直す。"""

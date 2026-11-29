@@ -383,12 +383,14 @@ class LocalPlanner(Node):
             self.cmd_pub.publish(Twist())
             return
         if self.pose is None or self.age(self.pose[3]) > self.data_timeout:
-            self.get_logger().warn('位置（/odometry/global）が来ていないので止まっています',
+            age = '' if self.pose is None else f'（最後に来てから {self.age(self.pose[3]):.1f} 秒）'
+            self.get_logger().warn(f'位置（/odometry/global）が来ていないので止まっています{age}',
                                    throttle_duration_sec=5.0)
             self.cmd_pub.publish(Twist())
             return
         if self.obstacles is None or self.age(self.obstacles[1]) > self.data_timeout:
-            self.get_logger().warn('障害物（/obstacles/points）が来ていないので止まっています',
+            age = '' if self.obstacles is None else f'（最後に来てから {self.age(self.obstacles[1]):.1f} 秒）'
+            self.get_logger().warn(f'障害物（/obstacles/static）が来ていないので止まっています{age}',
                                    throttle_duration_sec=5.0)
             self.cmd_pub.publish(Twist())
             return

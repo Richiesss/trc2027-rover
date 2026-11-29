@@ -151,6 +151,7 @@ class MovingTracker:
         self.tracks = []
         self.next_id = 1
         self.odom_shift = np.zeros(2)
+        self.allow_new = True            # False の間は、新しく「動いている」にしない（坂の上など）
 
     def update(self, points_xy: np.ndarray, t: float, origin=None, max_range: float = None):
         """今回のスキャンの障害物の点（odom 座標）で更新する。戻り値：今回見えたトラックのリスト。
@@ -262,7 +263,7 @@ class MovingTracker:
             ext = [e for tt, e in tr.extents if tt >= t - p.window]
             # 片側だけ伸びるとき、大きさの変化は中心の動きの 2 倍になる。動く物なら、大きさはほとんど変わらない
             steady = len(ext) >= 2 and max(ext) - min(ext) < max(p.min_extent_change, p.extent_ratio * moved)
-            if (t - tr.first_time >= p.min_track_time and speed > p.moving_speed
+            if (self.allow_new and t - tr.first_time >= p.min_track_time and speed > p.moving_speed
                     and moved > p.moving_distance and tr.points >= p.min_moving_points and steady):
                 tr.moving = True
                 tr.still_since = None
