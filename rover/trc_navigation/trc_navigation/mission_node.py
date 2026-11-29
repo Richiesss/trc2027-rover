@@ -67,6 +67,7 @@ class MissionNode(Node):
         self.labels = []          # ウェイポイントごとの説明
         self.sent_count = 0
         self.last_remaining = None
+        self.route_acked = False
         self.converting = None
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -97,6 +98,12 @@ class MissionNode(Node):
         if self.state != 'running':
             return
         remaining = max(len(msg.poses) - 1, 0)
+        if not self.route_acked:
+            # 送ったルートを経路計画が受け取るまでは、前の（向きを決める直進の）残りが届くことがある。
+            # それを数えると「着いた」「ミッション完了」と誤るので、全部残っている知らせが来るまで待つ
+            if remaining != self.sent_count:
+                return
+            self.route_acked = True
         if remaining == self.last_remaining:
             return
         self.last_remaining = remaining
@@ -281,6 +288,7 @@ class MissionNode(Node):
             path.poses.append(ps)
         self.labels = labels
         self.sent_count = len(points)
+        self.route_acked = False
         self.wp_pub.publish(path)
 
     def set_status(self, text, throttle=None):
