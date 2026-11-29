@@ -20,7 +20,8 @@
   （/gnss/quality は gnss_adapter_node が作る）
   /fake/world     sensor_msgs/PointCloud2 仮想フィールド全体（map 座標、表示用、10 秒ごと）
   /fake/truth_path nav_msgs/Path          本当に通った道筋（map 座標、表示用）
-  /fake/obstacles  sensor_msgs/PointCloud2 物体だけの点（map 座標、地面を除く。シナリオ試験の最接近の計算用）
+  /fake/obstacles  sensor_msgs/PointCloud2 物体だけの点（map 座標、地面を除く。シナリオ試験の最接近の計算用）。
+                   z は地面からの高さ（低い岩を乗り越えたのか、ぶつかったのかを分けるため）
   /fake/robot      visualization_msgs/MarkerArray 本当の姿勢の車体（高さ・傾きつき、map 座標。3D 表示用）
   /fake/cloud_map  sensor_msgs/PointCloud2 LiDAR の点群を本当の姿勢で map 座標に置いたもの（3D 表示用、5 Hz）
                    位置推定は平面なので、ふつうの /unilidar/cloud は坂で傾いて・埋まって見える
@@ -477,7 +478,8 @@ class FakeSensors(Node):
         self.world_pub.publish(self.to_cloud(np.c_[mx, my, pts[:, 2]].astype(np.float32), stamp, 'map'))
         ox = c * objects[:, 0] - s * objects[:, 1]
         oy = s * objects[:, 0] + c * objects[:, 1]
-        self.objects_pub.publish(self.to_cloud(np.c_[ox, oy, objects[:, 2]].astype(np.float32), stamp, 'map'))
+        oz = objects[:, 2] - self.terrain.height(objects[:, 0], objects[:, 1])      # 地面からの高さ
+        self.objects_pub.publish(self.to_cloud(np.c_[ox, oy, oz].astype(np.float32), stamp, 'map'))
 
     def truth_map_pose(self):
         """本当の姿勢（map 座標）：位置 (x, y, z) と、車体 → map の回転行列。"""

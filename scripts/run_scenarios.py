@@ -32,6 +32,7 @@ from pathlib import Path
 import numpy as np
 
 ROBOT_RADIUS = 0.45
+PASSABLE_HEIGHT = 0.15             # これより低い物（小石・低い岩）は乗り越えるとみなす。障害物検出の height_threshold と同じ
 ROVER_CONTACT = 1.0                 # ほかのローバーと中心どうしがこれより近ければ接触（どちらも半径約 0.5 m）
 
 
@@ -122,6 +123,7 @@ SCENARIOS = [
              course='checkpoints', timeout=300.0),
 ]
 HALF_LENGTH = 0.6                   # 機体の長さ 1.2 m（規定の上限）の半分
+HALF_WIDTH = 0.4                    # 機体の幅 0.8 m の半分（この距離より近い低い物は、車体の下を通った）
 
 NODE_PATTERN = ('ekf_node|navsat_transform_node|kiss_icp_node|robot_state_publisher|foxglove_bridge|'
                 'trc_(localization|logging|gnss|perception|navigation)/lib|ros2 launch trc_bringup')
@@ -303,9 +305,15 @@ class Monitor:
         elif 'その場で回って' in msg.msg:
             self.stuck += 1
 
-    def clearance(self):
-        # 物体だけの点（/fake/obstacles）があればそれを使う（砂丘の地面を障害物と数えないように）
+    def clearance(self, low: bool = False):
+        """通り道と物体のいちばん近い距離。low=True なら、乗り越えられる低い物（PASSABLE_HEIGHT 未満）だけ。"""
+        # 物体だけの点（/fake/obstacles。z は地面からの高さ）があればそれを使う（砂丘の地面を障害物と数えないように）
         w = self.objects if self.objects is not None else self.world
+        if w is not None and self.objects is not None and len(w):
+            # 低い物は、障害物検出も地面として扱う（乗り越える）。ぶつかったかは、高い所の点だけで見る
+            w = w[w[:, 2] < PASSABLE_HEIGHT] if low else w[w[:, 2] >= PASSABLE_HEIGHT]
+        elif low:
+            return float('inf')
         if w is None or not self.truth:
             return float('nan')
         if len(w) == 0:
@@ -369,6 +377,9 @@ def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float):
     with open(log_dir / f'truth_{sc.name}.csv', 'w') as f:          # 本当の通り道（map 座標）
         f.write('x,y\n' + ''.join(f'{x:.3f},{y:.3f}\n' for x, y in mon.truth))
     clear = mon.clearance()
+    low = mon.clearance(low=True)
+    notes = f'高さ {PASSABLE_HEIGHT * 100:.0f} cm 未満の低い物の上を通った（最接近 {low:.2f} m）' \
+        if math.isfinite(low) and low < HALF_WIDTH else ''
     pe = np.array(mon.pos_err) if mon.pos_err else np.array([float('nan')])
     ye = max(mon.yaw_err) if mon.yaw_err else float('nan')
     done_time = mon.mission_done if sc.course else mon.done_time
@@ -428,6 +439,7 @@ def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float):
         'checkpoints': crossed,
         'score': score,
         'clearance_m': round(clear, 2),
+        'notes': notes,
         'pos_err_mean_m': round(float(np.nanmean(pe)), 3),
         'pos_err_max_m': round(float(np.nanmax(pe)), 3),
         'yaw_err_max_deg': round(ye, 1),
@@ -509,7 +521,8 @@ def main():
                   + (f'  他ローバー 最短 {r["rover_min_m"]} m' if r['rover_min_m'] != '' else '')
                   + (f'  通過 {r["checkpoints"]}' if r['checkpoints'] else '')
                   + (f'\n      採点の目安：{r["score"]}' if r['score'] else '')
-                  + (f'  （{r["problems"]}）' if r['problems'] else ''), flush=True)
+                  + (f'  （{r["problems"]}）' if r['problems'] else '')
+                  + (f'  ［参考：{r["notes"]}］' if r['notes'] else ''), flush=True)
     except KeyboardInterrupt:
         print('中断しました', file=sys.stderr)
     finally:
