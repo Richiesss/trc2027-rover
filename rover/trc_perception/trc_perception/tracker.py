@@ -42,6 +42,8 @@ class TrackerParams:
     lost_time: float = 1.0         # 見えなくなってからトラックを消すまで [s]
     max_speed: float = 1.5         # これより速い動きは結び付けの間違い（かたまりの合体・分裂）とみなす [m/s]
     min_moving_points: int = 12    # 点がこれより少ないかたまりは「動いている」にしない（舞い上がった砂の塊）
+    min_static: int = 3            # odom のずれを打ち消すのに使う、止まったトラックの最少数
+    agree: float = 0.1             # 中央値からこれ以内に動いたトラックを「同じずれ」とみなす [m]
 
 
 @dataclass
@@ -76,34 +78,19 @@ def cluster(points_xy: np.ndarray, p: TrackerParams = TrackerParams()):
     if len(pts) == 0:
         return []
     ij = np.floor(pts / p.cell).astype(np.int64)
-    cells, inverse = np.unique(ij, axis=0, return_inverse=True)
+    ij -= ij.min(axis=0)                              # 0 以上にして 1 つの整数の番号にする（axis=0 の unique は遅い）
+    big = int(ij[:, 1].max()) + 1
+    keys, inverse = np.unique(ij[:, 0] * big + ij[:, 1], return_inverse=True)
     inverse = inverse.reshape(-1)
-    index_of = {(int(a), int(b)): k for k, (a, b) in enumerate(cells)}
-    label = -np.ones(len(cells), dtype=np.int64)
-    n_labels = 0
-    for k in range(len(cells)):                     # 隣り合うマスをつなぐ（幅優先）
-        if label[k] >= 0:
-            continue
-        label[k] = n_labels
-        stack = [k]
-        while stack:
-            c = stack.pop()
-            ci, cj = cells[c]
-            for di in (-1, 0, 1):
-                for dj in (-1, 0, 1):
-                    nb = index_of.get((int(ci + di), int(cj + dj)))
-                    if nb is not None and label[nb] < 0:
-                        label[nb] = n_labels
-                        stack.append(nb)
-        n_labels += 1
+    cells = np.c_[keys // big, keys % big]
+    label, n_labels = _connected_cells(cells)
     point_label = label[inverse]
     out = []
     order = np.argsort(point_label, kind='stable')
     bounds = np.searchsorted(point_label[order], np.arange(n_labels + 1))
-    for lab in range(n_labels):
+    counts = np.diff(bounds)
+    for lab in np.nonzero(counts >= p.min_points)[0]:
         idx = order[bounds[lab]:bounds[lab + 1]]
-        if len(idx) < p.min_points:
-            continue
         q = pts[idx]
         lo, hi = q.min(axis=0), q.max(axis=0)
         extent = float(max(hi - lo))
@@ -115,12 +102,52 @@ def cluster(points_xy: np.ndarray, p: TrackerParams = TrackerParams()):
     return out
 
 
+def _connected_cells(cells: np.ndarray):
+    """マス (K, 2)（並べ替え済み・重複なし）の、8 近傍でつながったまとまりの番号 (K,) と、まとまりの数。
+
+    Python のループで 1 マスずつたどると、点の多い場面で 1 スキャンに数十 ms かかった（Jetson ではその数倍）。
+    隣り合うマスの組を numpy でまとめて求め、番号を「小さい方へそろえる」ことをくり返す（union-find の配列版）。
+    """
+    k = len(cells)
+    if k == 0:
+        return np.zeros(0, dtype=np.int64), 0
+    off = cells.min(axis=0) - 1
+    span = int(cells[:, 1].max() - off[1]) + 2
+    key = (cells[:, 0] - off[0]) * span + (cells[:, 1] - off[1])     # 並べ替え済みのマスなので key も昇順
+    us, vs = [], []
+    for di, dj in ((1, 0), (0, 1), (1, 1), (1, -1)):
+        nk = key + di * span + dj
+        pos = np.searchsorted(key, nk)
+        ok = pos < k
+        ok[ok] = key[pos[ok]] == nk[ok]
+        us.append(np.nonzero(ok)[0])
+        vs.append(pos[ok])
+    u, v = np.concatenate(us), np.concatenate(vs)
+    label = np.arange(k)
+    while len(u):
+        lu, lv = label[u], label[v]
+        diff = lu != lv
+        if not diff.any():
+            break
+        m = np.minimum(lu[diff], lv[diff])
+        np.minimum.at(label, lu[diff], m)
+        np.minimum.at(label, lv[diff], m)
+        while True:                                  # 根までたどる（pointer jumping）
+            nxt = label[label]
+            if np.array_equal(nxt, label):
+                break
+            label = nxt
+    _, label = np.unique(label, return_inverse=True)
+    return label.reshape(-1), int(label.max()) + 1
+
+
 class MovingTracker:
 
     def __init__(self, p: TrackerParams = TrackerParams()):
         self.p = p
         self.tracks = []
         self.next_id = 1
+        self.odom_shift = np.zeros(2)
 
     def update(self, points_xy: np.ndarray, t: float, origin=None, max_range: float = None):
         """今回のスキャンの障害物の点（odom 座標）で更新する。戻り値：今回見えたトラックのリスト。
@@ -146,12 +173,16 @@ class MovingTracker:
                     pairs.append((d, ti, ci))
         pairs.sort()
         used_t, used_c = set(), set()
-        seen = []
+        matched = []
         for d, ti, ci in pairs:
             if ti in used_t or ci in used_c:
                 continue
             used_t.add(ti)
             used_c.add(ci)
+            matched.append((ti, ci))
+        self.compensate(matched, clusters)
+        seen = []
+        for ti, ci in matched:
             tr, c = self.tracks[ti], clusters[ci]
             dt = t - tr.last_time
             if dt > 1e-3 and np.hypot(*(c.center - tr.center)) / dt > p.max_speed:
@@ -174,6 +205,27 @@ class MovingTracker:
             seen.append(tr)
         self.tracks = [tr for tr in self.tracks if t - tr.last_time <= p.lost_time]
         return seen
+
+    def compensate(self, matched, clusters):
+        """odom 座標そのもののずれ（LiDAR オドメトリが跳んだ）を打ち消す。
+
+        odom が跳ぶと、止まった物がみんな同じ向きに同じだけ動いたように見え、まとめて「動いている」に
+        なってしまった（trc-dev の trc_rovers で、台地の上り下りのとき）。止まっているトラックの動きの中央値を
+        odom のずれとみなし、これまでの記録を同じだけずらす。止まったトラックが min_static 個より少ないときはしない。
+        """
+        p = self.p
+        moves = np.array([clusters[ci].center - self.tracks[ti].center
+                          for ti, ci in matched if not self.tracks[ti].moving]).reshape(-1, 2)
+        if len(moves) < p.min_static:
+            return
+        shift = np.median(moves, axis=0)
+        agree = np.hypot(moves[:, 0] - shift[0], moves[:, 1] - shift[1]) < p.agree
+        if agree.sum() < max(p.min_static, 0.5 * len(moves)) or np.hypot(*shift) < 1e-3:
+            return
+        self.odom_shift = shift
+        for tr in self.tracks:
+            tr.center = tr.center + shift
+            tr.history = deque(((t, x + shift[0], y + shift[1]) for t, x, y in tr.history), maxlen=tr.history.maxlen)
 
     def _update_motion(self, tr: Track, t: float):
         p = self.p

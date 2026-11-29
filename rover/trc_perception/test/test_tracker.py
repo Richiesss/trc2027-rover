@@ -62,3 +62,29 @@ def test_moving_mask_marks_points():
         tr.update(pts, t)
     mask = tr.moving_mask(len(pts), t)
     assert mask[:80].all() and not mask[80:].any()
+
+
+def test_odom_jump_does_not_make_static_objects_move():
+    rng = np.random.default_rng(5)
+    tr = tk.MovingTracker()
+    centers = [(3, 3), (-4, 2), (6, -5), (1, -7), (-6, -6)]
+    for k in range(40):
+        t = k * 0.1
+        jump = 0.6 if k >= 15 else 0.0               # 1.5 秒後に odom が 0.6 m 跳んだ
+        drift = 0.05 * max(0, k - 25)                # そのあと 0.5 m/s でずれ続ける
+        pts = np.vstack([box(cx + jump + drift, cy, rng) for cx, cy in centers])
+        tr.update(pts, t)
+    assert tr.moving_tracks() == []
+
+
+def test_mover_detected_among_drifting_static_objects():
+    rng = np.random.default_rng(6)
+    tr = tk.MovingTracker()
+    centers = [(3, 3), (-4, 2), (6, -5), (1, -7)]
+    for k in range(30):
+        t = k * 0.1
+        drift = 0.03 * k                             # odom が 0.3 m/s でずれる
+        pts = np.vstack([box(cx + drift, cy, rng) for cx, cy in centers] + [box(0.0 + drift, 0.4 * t - 6, rng)])
+        tr.update(pts, t)
+    m = tr.moving_tracks(t)
+    assert len(m) == 1 and abs(m[0].velocity[1] - 0.4) < 0.1

@@ -195,7 +195,9 @@ class ObstacleDetector(Node):
         if self.track_moving and fixed is not None:
             t_scan = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
             # 遠い物は点がまばらで、中心がふらついて「動いている」と間違えやすいので、中心が track_range 以内だけ
-            solid = np.nonzero(~steep)[0]
+            # かたまりの大きさの上限より外の点は、範囲内に中心がある物に入り得ないので最初から除く（軽くする）
+            reach = self.track_range + self.tracker.p.max_extent
+            solid = np.nonzero(~steep & (np.hypot(obstacles[:, 0], obstacles[:, 1]) <= reach))[0]
             self.tracker.update(om.transform_points(obstacles[solid], *fixed)[:, :2], t_scan,
                                 origin=fixed[1], max_range=self.track_range)
             sub = self.tracker.moving_mask(len(solid), t_scan)
