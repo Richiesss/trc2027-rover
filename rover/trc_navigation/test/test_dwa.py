@@ -95,3 +95,38 @@ def test_parse_waypoints():
     from trc_navigation.local_planner_node import parse_waypoints
     assert parse_waypoints('15,0; 15, 8 ;') == [(15.0, 0.0), (15.0, 8.0)]
     assert parse_waypoints('') == []
+
+
+# --- 動く物 ---
+def test_moving_crossing_rover_rejects_straight_path():
+    p = dwa.DwaParams()
+    # 3 m 先の右から左へ 0.4 m/s で横切るローバー：まっすぐ全速で進むと 2〜3 秒後にぶつかる
+    moving = np.array([[3.0, -1.5, 0.0, 0.4, 0.5]])
+    traj = dwa.rollout(0.5, 0.0, p.horizon, p.dt)
+    assert dwa.moving_gap(traj, moving, p) < p.moving_margin
+    plan = dwa.plan(np.empty((0, 2)), (8.0, 0.0), p, moving=moving)
+    if plan.feasible:
+        assert dwa.moving_gap(plan.trajectory, moving, p) >= p.moving_margin
+
+
+def test_moving_rover_going_away_does_not_block():
+    p = dwa.DwaParams()
+    moving = np.array([[4.0, 0.0, 0.6, 0.0, 0.5]])     # 前を、こちらより速く離れていく
+    plan = dwa.plan(np.empty((0, 2)), (8.0, 0.0), p, moving=moving)
+    assert plan.feasible and plan.v > 0.0
+
+
+def test_threat_and_evade_head_on():
+    p = dwa.DwaParams()
+    moving = np.array([[2.5, 0.0, -0.5, 0.0, 0.5]])    # 正面からまっすぐ向かってくる
+    assert dwa.threat(moving, p)
+    ev = dwa.evade(np.empty((0, 2)), moving, p)
+    assert ev.feasible
+    still = dwa.moving_gap(np.zeros((15, 3)), moving, p)
+    assert ev.clearance > still
+    assert not dwa.threat(np.array([[2.5, 3.0, 0.5, 0.0, 0.5]]), p)   # 横を離れていく物は脅威でない
+
+
+def test_side_by_side_rover_is_not_a_threat():
+    p = dwa.DwaParams()
+    assert not dwa.threat(np.array([[0.5, 1.6, 0.2, 0.0, 0.55]]), p)   # 横を同じ向きに走っている

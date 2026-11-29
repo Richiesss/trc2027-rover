@@ -1,0 +1,222 @@
+"""障害物の点をかたまり（クラスタ）に分け、スキャンをまたいで追いかけて、動いている物を見分ける（ROS に依存しない）。
+
+本番では、ほかのチームのローバーが同じフィールドを同時に走る。動く物を止まった物と同じに扱うと、
+  - 通ったあとが地図に「壁」として残り、道がふさがる
+  - いまの位置しか見ないので、横から来る・正面から来るローバーをよけ遅れる
+そこで、動かない座標（odom）で障害物の点をかたまりに分け、前のスキャンのかたまりと結び付けて速さを求める。
+
+手順（1 スキャンごと）:
+  1. cluster(): 点を cell 四方のマスに入れ、隣り合う（8 近傍）マスをつないでかたまりにする
+     - 大きすぎる（max_extent より長い）かたまりは、壁・着陸船・斜面などの止まった物とみなし、追いかけない
+     - 点が少なすぎるかたまり（min_points 未満）は無視する
+  2. 前のスキャンのかたまり（トラック）と、近い順に結び付ける（gate 以内。速さの分だけ先の位置と比べる）
+  3. 直近 window 秒の位置の変化から速さを求める
+     - window 秒以上追いかけていて、速さ > moving_speed かつ 動いた距離 > moving_distance なら「動いている」
+     - 一度「動いている」になったら、速さ < still_speed が still_time 秒続くまで「動いている」のまま
+       （止まったローバーは、そのあとは止まった物として地図に書く）
+  4. lost_time 秒見えなくなったトラックは消す
+
+注意：近づくと見える面が変わるので、止まった岩でも中心は少し動いて見える（ふつう 0.1 m/s 未満）。
+そのため速さだけでなく、動いた距離も見る。
+"""
+
+import math
+from collections import deque
+from dataclasses import dataclass, field
+
+import numpy as np
+
+
+@dataclass
+class TrackerParams:
+    cell: float = 0.3              # かたまりに分けるマスの大きさ [m]
+    min_points: int = 5            # これより点が少ないかたまりは無視
+    max_extent: float = 2.0        # これより長いかたまりは止まった物（壁など）とみなす [m]
+    gate: float = 1.0              # 前のスキャンのかたまりと結び付ける距離 [m]
+    window: float = 1.5            # 速さを求める時間 [s]
+    min_track_time: float = 1.0    # これより短い間しか追いかけていなければ、動いているとは決めない [s]
+    moving_speed: float = 0.15     # 動いているとみなす速さ [m/s]
+    moving_distance: float = 0.25  # 　　　　〃　　　　　動いた距離（window 秒の間）[m]
+    still_speed: float = 0.07      # 止まったとみなす速さ [m/s]
+    still_time: float = 2.0        # 止まったとみなすまでの時間 [s]
+    lost_time: float = 1.0         # 見えなくなってからトラックを消すまで [s]
+    max_speed: float = 1.5         # これより速い動きは結び付けの間違い（かたまりの合体・分裂）とみなす [m/s]
+    min_moving_points: int = 12    # 点がこれより少ないかたまりは「動いている」にしない（舞い上がった砂の塊）
+
+
+@dataclass
+class Cluster:
+    center: np.ndarray             # (2,) odom 座標
+    radius: float                  # 中心からいちばん遠い点まで [m]
+    extent: float                  # いちばん長い辺 [m]
+    index: np.ndarray              # このかたまりの点の番号
+
+
+@dataclass
+class Track:
+    id: int
+    center: np.ndarray
+    radius: float
+    last_time: float
+    first_time: float
+    history: deque = field(default_factory=lambda: deque(maxlen=60))   # (時刻, x, y)
+    velocity: np.ndarray = field(default_factory=lambda: np.zeros(2))
+    moving: bool = False
+    still_since: float = None
+    index: np.ndarray = None       # 今回のスキャンで結び付いた点の番号（なければ None）
+    points: int = 0                # 今回のかたまりの点の数
+
+    def predict(self, t: float) -> np.ndarray:
+        return self.center + self.velocity * max(0.0, t - self.last_time)
+
+
+def cluster(points_xy: np.ndarray, p: TrackerParams = TrackerParams()):
+    """点 (N, 2) をかたまりに分ける。追いかける大きさのかたまり（Cluster）のリストを返す。"""
+    pts = np.asarray(points_xy, dtype=float).reshape(-1, 2)
+    if len(pts) == 0:
+        return []
+    ij = np.floor(pts / p.cell).astype(np.int64)
+    cells, inverse = np.unique(ij, axis=0, return_inverse=True)
+    inverse = inverse.reshape(-1)
+    index_of = {(int(a), int(b)): k for k, (a, b) in enumerate(cells)}
+    label = -np.ones(len(cells), dtype=np.int64)
+    n_labels = 0
+    for k in range(len(cells)):                     # 隣り合うマスをつなぐ（幅優先）
+        if label[k] >= 0:
+            continue
+        label[k] = n_labels
+        stack = [k]
+        while stack:
+            c = stack.pop()
+            ci, cj = cells[c]
+            for di in (-1, 0, 1):
+                for dj in (-1, 0, 1):
+                    nb = index_of.get((int(ci + di), int(cj + dj)))
+                    if nb is not None and label[nb] < 0:
+                        label[nb] = n_labels
+                        stack.append(nb)
+        n_labels += 1
+    point_label = label[inverse]
+    out = []
+    order = np.argsort(point_label, kind='stable')
+    bounds = np.searchsorted(point_label[order], np.arange(n_labels + 1))
+    for lab in range(n_labels):
+        idx = order[bounds[lab]:bounds[lab + 1]]
+        if len(idx) < p.min_points:
+            continue
+        q = pts[idx]
+        lo, hi = q.min(axis=0), q.max(axis=0)
+        extent = float(max(hi - lo))
+        if extent > p.max_extent:
+            continue
+        center = (lo + hi) / 2.0                    # 見える面の偏りが出にくいよう、点の平均ではなく外枠の中心
+        radius = float(np.hypot(q[:, 0] - center[0], q[:, 1] - center[1]).max())
+        out.append(Cluster(center, radius, extent, idx))
+    return out
+
+
+class MovingTracker:
+
+    def __init__(self, p: TrackerParams = TrackerParams()):
+        self.p = p
+        self.tracks = []
+        self.next_id = 1
+
+    def update(self, points_xy: np.ndarray, t: float, origin=None, max_range: float = None):
+        """今回のスキャンの障害物の点（odom 座標）で更新する。戻り値：今回見えたトラックのリスト。
+
+        origin・max_range を渡すと、中心が origin から max_range より遠いかたまりは追いかけない。
+        （点を距離で切ってからかたまりにすると、範囲の境目にかかった物は、近づくほど中が見えてきて
+        中心が動いたように見える。そのため、かたまりに分けてから中心の距離で選ぶ）
+        """
+        p = self.p
+        clusters = cluster(points_xy, p)
+        if origin is not None and max_range is not None:
+            o = np.asarray(origin, dtype=float)[:2]
+            clusters = [c for c in clusters if np.hypot(*(c.center - o)) <= max_range]
+        for tr in self.tracks:
+            tr.index = None
+        # 近い組み合わせから順に結び付ける（予測した位置と比べる）
+        pairs = []
+        for ti, tr in enumerate(self.tracks):
+            pred = tr.predict(t)
+            for ci, c in enumerate(clusters):
+                d = float(np.hypot(*(c.center - pred)))
+                if d <= p.gate:
+                    pairs.append((d, ti, ci))
+        pairs.sort()
+        used_t, used_c = set(), set()
+        seen = []
+        for d, ti, ci in pairs:
+            if ti in used_t or ci in used_c:
+                continue
+            used_t.add(ti)
+            used_c.add(ci)
+            tr, c = self.tracks[ti], clusters[ci]
+            dt = t - tr.last_time
+            if dt > 1e-3 and np.hypot(*(c.center - tr.center)) / dt > p.max_speed:
+                # 急に跳んだ（かたまりの合体・分裂）：これまでの記録を捨てて、そこから追いかけ直す
+                tr.history.clear()
+                tr.first_time = t
+                tr.velocity = np.zeros(2)
+            tr.center, tr.radius, tr.last_time, tr.index = c.center, c.radius, t, c.index
+            tr.points = len(c.index)
+            tr.history.append((t, float(c.center[0]), float(c.center[1])))
+            self._update_motion(tr, t)
+            seen.append(tr)
+        for ci, c in enumerate(clusters):
+            if ci in used_c:
+                continue
+            tr = Track(self.next_id, c.center, c.radius, t, t, index=c.index)
+            tr.history.append((t, float(c.center[0]), float(c.center[1])))
+            self.next_id += 1
+            self.tracks.append(tr)
+            seen.append(tr)
+        self.tracks = [tr for tr in self.tracks if t - tr.last_time <= p.lost_time]
+        return seen
+
+    def _update_motion(self, tr: Track, t: float):
+        p = self.p
+        h = [e for e in tr.history if e[0] >= t - p.window]
+        if len(h) < 3 or h[-1][0] - h[0][0] < 0.3:
+            return
+        ts = np.array([e[0] for e in h])
+        xy = np.array([[e[1], e[2]] for e in h])
+        tm = ts - ts.mean()
+        den = float((tm * tm).sum())
+        v = (tm[:, None] * (xy - xy.mean(axis=0))).sum(axis=0) / den if den > 0 else np.zeros(2)  # 最小二乗の傾き
+        tr.velocity = v
+        speed = float(np.hypot(*v))
+        moved = float(np.hypot(*(xy[-1] - xy[0])))
+        if not tr.moving:
+            if (t - tr.first_time >= p.min_track_time and speed > p.moving_speed
+                    and moved > p.moving_distance and tr.points >= p.min_moving_points):
+                tr.moving = True
+                tr.still_since = None
+        else:
+            if speed < p.still_speed:
+                if tr.still_since is None:
+                    tr.still_since = t
+                elif t - tr.still_since >= p.still_time:
+                    tr.moving = False
+            else:
+                tr.still_since = None
+
+    def moving_tracks(self, t: float = None):
+        """「動いている」トラック。t を渡すと、その時刻に見えていたものだけ。"""
+        return [tr for tr in self.tracks if tr.moving and (t is None or tr.last_time == t)]
+
+    def moving_mask(self, n_points: int, t: float) -> np.ndarray:
+        """今回のスキャンの点のうち、動いているかたまりに入った点の印。"""
+        mask = np.zeros(n_points, dtype=bool)
+        for tr in self.moving_tracks(t):
+            if tr.index is not None:
+                mask[tr.index] = True
+        return mask
+
+    def reset(self):
+        self.tracks = []
+
+
+def speed_of(tr: Track) -> float:
+    return float(math.hypot(*tr.velocity))

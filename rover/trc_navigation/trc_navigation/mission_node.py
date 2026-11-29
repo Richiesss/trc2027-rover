@@ -18,6 +18,7 @@
 """
 
 import math
+import traceback
 import os
 
 import rclpy
@@ -178,7 +179,11 @@ class MissionNode(Node):
         if conv['index'] < len(conv['points']):
             self.send_conversion()
         else:
-            self.build_route(conv['xy'])
+            try:
+                self.build_route(conv['xy'])
+            except Exception:                        # noqa: BLE001  サービスの返事の中の例外は表に出ないので、ここで出す
+                self.get_logger().error('ウェイポイントを作れませんでした:\n' + traceback.format_exc())
+                raise
 
     def build_route(self, xy):
         """map 座標に直した点から、経路計画に渡すウェイポイントを作る。"""

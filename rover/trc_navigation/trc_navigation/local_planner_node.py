@@ -2,7 +2,9 @@
 
 入力:
   /odometry/global   nav_msgs/Odometry         いまの位置と向き（map 座標、位置推定の出力）
-  /obstacles/points  sensor_msgs/PointCloud2   障害物の点（base_link 座標、obstacle_detector の出力）
+  /obstacles/static  sensor_msgs/PointCloud2   障害物の点から動く物を除いたもの（base_link 座標、obstacle_detector の出力。
+                                               obstacle_topic で変えられる）
+  /obstacles/moving  sensor_msgs/PointCloud2   動く物（x, y, vx, vy, radius, id。base_link 座標）
   /goal_pose         geometry_msgs/PoseStamped 新しい目標（map 座標）。Foxglove の 3D パネルの「Publish pose」でも送れる
   /planner/set_waypoints nav_msgs/Path         ウェイポイントの並びをまとめて入れ替える（map 座標、mission_node が使う）
   /terrain/tilt      geometry_msgs/Vector3Stamped 車体の傾き [度]（obstacle_detector が IMU から求める）
@@ -30,6 +32,13 @@
     backup_time 秒下がって、はまった所（前方 block_ahead m、半径 block_radius m）を地図で「通らない」にして道を引き直す
   - 傾きすぎ：車体の傾きが tilt_limit 度を超えたら、同じように下がって、その先を「通らない」にする
   - 穴・崖のふち：すぐ目の前（watch_near〜watch_far m）なのに地面が見えないマスは、地図で「穴」として通らない
+ほかのチームのローバー（動く物）の対策:
+  - 地図には書かない（通ったあとが壁として残らないように）。穴の見張りも、動く物がそばにいる間は数えない
+  - DWA で、動く物の数秒先の位置（いまの位置 + 速さ × 時間）とぶつかる候補を捨てる
+  - 道を譲る：動く物のせいで前に進めない（止まった物だけなら進める）ときは、その場で回らずに止まって待つ。
+    yield_timeout 秒待っても空かなければ、動く物の予測を moving_ignore_time 秒だけ使わずに進む
+  - よける：その場に止まっていてもぶつかられそうなら、離れる向きに動く（後ろに下がるのも含む）
+
 目標の 2 m 以内まで来て、目標そのものが障害物に近すぎるとわかったら、そのウェイポイントを飛ばす。
 
 注意：DWA は「いま見えている範囲で、数秒先までの動き」しか考えない。長い壁や袋小路では、
@@ -141,6 +150,14 @@ class LocalPlanner(Node):
         self.path = None
         self.path_goal = None
         self.path_failed = False
+        # --- 動く物 ---
+        self.movers = None                               # ((K, 5) map 座標 [x, y, vx, vy, r], 測った時刻 [s], 受信時刻)
+        self.yield_range = dp('yield_range', 5.0)        # この距離に動く物がいるときだけ、道を譲る [m]
+        self.yield_timeout = dp('yield_timeout', 10.0)
+        self.moving_ignore_time = dp('moving_ignore_time', 5.0)
+        self.yield_since = None
+        self.ignore_movers_until = None
+        self.evading = False
 
         self.pose = None             # (x, y, yaw, 受信時刻)
         self.obstacles = None        # ((M, 2), 受信時刻)
@@ -156,7 +173,9 @@ class LocalPlanner(Node):
         self.path_pub = self.create_publisher(Path, '/planner/global_path', 5)
         self.map_pub = self.create_publisher(OccupancyGrid, '/planner/map', 1)
         self.create_subscription(Odometry, '/odometry/global', self.on_odom, 10)
-        self.create_subscription(PointCloud2, '/obstacles/points', self.on_obstacles, 5)
+        self.create_subscription(PointCloud2, self.declare_parameter('obstacle_topic', '/obstacles/static').value,
+                                 self.on_obstacles, 5)
+        self.create_subscription(PointCloud2, '/obstacles/moving', self.on_moving, 5)
         self.create_subscription(PointCloud2, '/obstacles/ground', self.on_ground, 5)
         self.create_subscription(PoseStamped, '/goal_pose', self.on_goal, 5)
         self.create_subscription(Bool, '/obstacles/stop', self.on_stop, 10)
@@ -230,7 +249,40 @@ class LocalPlanner(Node):
         base = base[np.hypot(base[:, 0], base[:, 1]) <= self.map_range] if len(base) else base
         if len(base):
             self.grid.clear(self.base_to_map(base, pose), getattr(self, 'last_obstacles_map', None))
-        self.grid.watch(self.base_to_map(self.watch_base, pose))   # 目の前は地面が見えるはず
+        # 目の前は地面が見えるはず。ただし動く物がそばにいると、その陰で地面が見えないので数えない（穴と間違える）
+        m = self.current_movers()
+        if m is None or len(m) == 0 or np.hypot(m[:, 0], m[:, 1]).min() > self.watch_far + 2.0:
+            self.grid.watch(self.base_to_map(self.watch_base, pose))
+
+    def on_moving(self, msg: PointCloud2):
+        pose = self.pose_at(msg.header.stamp)
+        if pose is None:
+            return
+        if msg.width == 0:
+            self.movers = (np.empty((0, 5)), 0.0, self.get_clock().now())
+            return
+        a = pc2.read_points_numpy(msg, field_names=('x', 'y', 'vx', 'vy', 'radius'))
+        a = np.asarray(a, dtype=float).reshape(-1, 5)
+        xy = self.base_to_map(a[:, :2], pose)
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        v = np.c_[c * a[:, 2] - s * a[:, 3], s * a[:, 2] + c * a[:, 3]]
+        t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        self.movers = (np.c_[xy, v, a[:, 4]], t, self.get_clock().now())
+
+    def current_movers(self):
+        """いまの base_link 座標での動く物 (K, 5)。古い・ないときは None。"""
+        if self.movers is None or self.pose is None or self.age(self.movers[2]) > self.data_timeout:
+            return None
+        m, t, _ = self.movers
+        if len(m) == 0:
+            return m
+        now = self.get_clock().now().nanoseconds * 1e-9
+        lag = min(max(now - t, 0.0), 0.5)
+        x, y, yaw, _ = self.pose
+        pos = dwa.to_base(x, y, yaw, m[:, :2] + m[:, 2:4] * lag)
+        c, s = math.cos(yaw), math.sin(yaw)
+        v = np.c_[c * m[:, 2] + s * m[:, 3], -s * m[:, 2] + c * m[:, 3]]
+        return np.c_[pos, v, m[:, 4]]
 
     def on_terrain(self, msg: PointCloud2):
         """地形の点を高さの地図に書き足す。ローバーの高さは、地図と照らし合わせて求める。"""
@@ -382,7 +434,51 @@ class LocalPlanner(Node):
         if self.path is not None and math.hypot(*goal) > self.lookahead:
             tx, ty = gp.lookahead_point(self.path, (x, y), self.lookahead)
             target = dwa.to_base(x, y, yaw, np.array([[tx, ty]]))[0]
-        plan = dwa.plan(obs_all, target, self.p)
+        movers = self.current_movers()
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        if self.ignore_movers_until is not None and now_s < self.ignore_movers_until:
+            if movers is not None and len(movers):      # いまの位置にある止まった物として DWA に教える
+                a = np.linspace(0.0, 2.0 * math.pi, 12, endpoint=False)
+                ring = np.vstack([np.c_[m[0] + m[4] * np.cos(a), m[1] + m[4] * np.sin(a)] for m in movers])
+                obs_all = np.vstack([obs_all, ring])
+            movers = None
+        near_movers = movers is not None and len(movers) > 0 and \
+            float(np.hypot(movers[:, 0], movers[:, 1]).min()) < self.yield_range
+        # よける：止まっていてもぶつかられそうなら、離れる
+        if near_movers and dwa.threat(movers, self.p):
+            ev = dwa.evade(obs_all, movers, self.p)
+            if not self.evading:
+                self.get_logger().warn('ほかのローバーが向かってくるので、よけます')
+            self.evading = True
+            cmd = Twist()
+            cmd.linear.x, cmd.angular.z = ev.v, ev.w
+            self.cmd_pub.publish(cmd)
+            self.publish_trajectory(ev.trajectory)
+            self.progress.clear()
+            self.stuck_dir = 0.0
+            return
+        if self.evading:
+            self.get_logger().info('ほかのローバーから離れました')
+            self.evading = False
+        plan = dwa.plan(obs_all, target, self.p, moving=movers if near_movers else None)
+        # 道を譲る：動く物がいなければ進めるのに、動く物のせいで進めない（または安全停止がかかった）
+        if near_movers and (not plan.feasible or self.safety_stop) and dwa.plan(obs_all, target, self.p).feasible:
+            if self.yield_since is None:
+                self.yield_since = now_s
+                self.get_logger().info('ほかのローバーが通り過ぎるのを待ちます')
+            if now_s - self.yield_since < self.yield_timeout:
+                self.cmd_pub.publish(Twist())
+                self.publish_trajectory(np.zeros((0, 3)))
+                self.progress.clear()
+                self.stuck_dir = 0.0
+                return
+            self.get_logger().warn(f'{self.yield_timeout:.0f} 秒待っても空かないので、動く物を止まった物として扱って進みます')
+            self.ignore_movers_until = now_s + self.moving_ignore_time
+            self.yield_since = None
+            plan = dwa.plan(obs_all, target, self.p)
+        elif self.yield_since is not None:
+            self.get_logger().info('空いたので進みます')
+            self.yield_since = None
         cmd = Twist()
         if self.stuck_dir == 0.0:
             # ふだん：安全停止がかかっている、または前に進める候補がなければ、その場で回り始める
