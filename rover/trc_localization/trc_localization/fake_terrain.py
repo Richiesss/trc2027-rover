@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-TERRAINS = ('flat', 'dunes', 'hill', 'steep', 'pit')
+TERRAINS = ('flat', 'dunes', 'hill', 'steep', 'pit', 'trc')
 
 # 地形の特徴（map 座標）。(中心 x, 中心 y, 高さ, 前後の広がり σx, 左右の広がり σy)。高さが負ならくぼみ
 FEATURES = {
@@ -33,6 +33,14 @@ FEATURES = {
     'hill': [('hill', 10.5, -2.5, 1.3, 4.5, 4.5)],
     'steep': [('hill', 8.0, 0.0, 1.5, 1.0, 2.5)],
     'pit': [('pit', 8.0, 0.0, -1.0, 1.5, 1.5)],
+    # 鳥取ローバーチャレンジの競技フィールド（ゾーン①）を想定（fake_world.TRC_FIELD を参照）
+    #   自由設計ゾーン：x 2〜47、y -25〜25（約 45 m × 50 m）の平らな砂場に、小さな砂山
+    #   斜面ゾーン（左側）：y 26 から 20° で登り、y 33 より奥が高さ 2.5 m の台地。
+    #                      東側（x 33〜46）は 11° のゆるいスロープ、西側（x 4〜10）は 20°
+    'trc': [('hill', 9.0, 8.0, 0.4, 1.8, 1.8), ('hill', 17.0, -12.0, 0.5, 2.2, 2.2),
+            ('hill', 27.0, 3.0, 0.35, 1.5, 1.5), ('hill', 35.0, -6.0, 0.6, 2.5, 2.5),
+            ('hill', 42.0, -18.0, 0.4, 2.0, 2.0), ('hill', 31.0, 16.0, 0.3, 1.6, 1.6),
+            ('plateau', 10.0, 33.0, 26.0, 2.5, 6.9, 6.9, 13.0)],
 }
 
 
@@ -66,7 +74,16 @@ class Terrain:
         z = ripple(e, n)
         if self.features:
             mx, my = self.to_map(e, n)
-            for kind, cx, cy, h, sx, sy in self.features:
+            for feature in self.features:
+                kind = feature[0]
+                if kind == 'plateau':                    # 斜面ゾーン：手前の斜面＋台地＋左右のスロープ
+                    _, x0, x1, y0, h, face, west, east = feature
+                    fy = np.clip((my - y0) / face, 0.0, 1.0)
+                    fx = np.where(mx < x0, np.clip(1.0 - (x0 - mx) / west, 0.0, 1.0),
+                                  np.where(mx > x1, np.clip(1.0 - (mx - x1) / east, 0.0, 1.0), 1.0))
+                    z = z + h * fy * fx
+                    continue
+                _, cx, cy, h, sx, sy = feature
                 d2 = ((mx - cx) / sx) ** 2 + ((my - cy) / sy) ** 2
                 if kind == 'hill':
                     z = z + h * np.exp(-0.5 * d2)

@@ -22,7 +22,7 @@ import os
 
 import rclpy
 from geographic_msgs.msg import GeoPoint
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import Point32, PolygonStamped, PoseStamped
 from nav_msgs.msg import Odometry, Path
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -54,6 +54,7 @@ class MissionNode(Node):
         if not path:
             raise SystemExit('mission_file を指定してください')
         self.steps = ms.load_mission(path)
+        self.field = ms.load_field(path)              # 競技フィールドの角（緯度・経度）
         if not self.steps:
             raise SystemExit(f'{path} に route がありません')
         self.get_logger().info(f'ミッション {os.path.basename(path)}: ' +
@@ -71,6 +72,7 @@ class MissionNode(Node):
         self.wp_pub = self.create_publisher(Path, '/planner/set_waypoints', latched)
         self.status_pub = self.create_publisher(String, '/mission/status', latched)
         self.marker_pub = self.create_publisher(MarkerArray, '/mission/markers', latched)
+        self.field_pub = self.create_publisher(PolygonStamped, '/planner/keep_in', latched)
         self.create_subscription(Odometry, '/odometry/global', self.on_odom, 10)
         self.create_subscription(Imu, '/heading/imu', self.on_heading, 10)
         self.create_subscription(Path, '/planner/waypoints', self.on_remaining, 10)
@@ -120,9 +122,10 @@ class MissionNode(Node):
         if self.state == 'convert' and self.converting is not None:
             # 返事が来ないことがある（ROS 2 のサービスの返事が落ちる）。しばらく待っても揃わなければ、やり直す
             waited = (self.get_clock().now() - self.converting['started']).nanoseconds * 1e-9
-            if waited > self.convert_timeout:
-                self.get_logger().warn(f'fromLL の返事が {waited:.0f} 秒来ないので、緯度・経度の変換をやり直します')
-                self.converting = None
+            if waited > self.convert_timeout and self.converting['index'] < len(self.converting['points']):
+                self.get_logger().warn(f'fromLL の返事が {waited:.0f} 秒来ないので、'
+                                       f'{self.converting["index"] + 1} 点目をもう一度頼みます')
+                self.send_conversion()
         if self.state == 'convert' and self.converting is None:
             if not self.from_ll.service_is_ready():
                 self.set_status('navsat_transform の fromLL サービスを待っています', throttle=10.0)
@@ -132,41 +135,67 @@ class MissionNode(Node):
     def start_conversion(self):
         points = []
         for s in self.steps:
-            points += [s.point] if s.kind == 'latlon' else [s.a, s.b]
-        conv = {'points': points, 'xy': [None] * len(points), 'pending': len(points),
-                'started': self.get_clock().now()}
-        self.converting = conv
+            points += [s.point] if s.kind in ('latlon', 'goal') else [s.a, s.b]
+        points += self.field                              # フィールドの角も一緒に直す（最後に並べる）
+        self.converting = {'points': points, 'xy': [None] * len(points), 'index': 0,
+                           'started': self.get_clock().now()}
         self.get_logger().info(f'緯度・経度 {len(points)} 点を fromLL で map 座標に直します')
-        for i, (lat, lon) in enumerate(points):
-            req = FromLL.Request()
-            req.ll_point = GeoPoint(latitude=lat, longitude=lon, altitude=0.0)
-            fut = self.from_ll.call_async(req)
-            fut.add_done_callback(lambda f, i=i, conv=conv: self.on_converted(i, f, conv))
+        self.send_conversion()
+
+    def send_conversion(self):
+        """まだ直していない次の 1 点を fromLL に頼む。
+
+        一度にたくさん頼むと、サービスの待ち行列（10 件）からあふれた返事が来なくなる
+        （チェックポイント 4 つ＋ゴール＋フィールドの角で 13 点になり、trc-dev で返事が揃わなかった）。
+        """
+        conv = self.converting
+        i = conv['index']
+        lat, lon = conv['points'][i]
+        req = FromLL.Request()
+        req.ll_point = GeoPoint(latitude=lat, longitude=lon, altitude=0.0)
+        conv['started'] = self.get_clock().now()
+        fut = self.from_ll.call_async(req)
+        fut.add_done_callback(lambda f, i=i, conv=conv: self.on_converted(i, f, conv))
 
     def on_converted(self, i, fut, conv):
-        if conv is not self.converting or conv['xy'][i] is not None:
+        if conv is not self.converting or conv['xy'][i] is not None or i != conv['index']:
             return                                   # やり直す前の古い返事
         try:
             p = fut.result().map_point
-            conv['xy'][i] = (p.x, p.y)
         except Exception as e:                       # noqa: BLE001
             self.get_logger().error(f'緯度・経度の変換に失敗しました: {e}')
-            self.converting = None                   # 次の tick でやり直す
-            return
-        conv['pending'] -= 1
-        if conv['pending'] == 0:
+            return                                   # 時間切れで、同じ点をもう一度頼む
+        conv['xy'][i] = (p.x, p.y)
+        conv['index'] += 1
+        if conv['index'] < len(conv['points']):
+            self.send_conversion()
+        else:
             self.build_route(conv['xy'])
 
     def build_route(self, xy):
         """map 座標に直した点から、経路計画に渡すウェイポイントを作る。"""
+        if self.field:
+            corners, xy = xy[len(xy) - len(self.field):], xy[:len(xy) - len(self.field)]
+            poly = PolygonStamped()
+            poly.header.frame_id = 'map'
+            poly.header.stamp = self.get_clock().now().to_msg()
+            poly.polygon.points = [Point32(x=float(x), y=float(y)) for x, y in corners]
+            self.field_pub.publish(poly)
+            self.get_logger().info(f'競技フィールド（角 {len(corners)} つ）の外には出ない道筋にします: '
+                                   f'{[(round(x, 1), round(y, 1)) for x, y in corners]}')
         x, y, _ = self.pose
         came_from = (x, y)
         waypoints, labels, segments = [], [], []
         k = 0
         for s in self.steps:
-            if s.kind == 'latlon':
+            if s.kind in ('latlon', 'goal'):
                 p = xy[k]
                 k += 1
+                if s.kind == 'goal':
+                    goal = p
+                    p = ms.approach_point(p, came_from, s.standoff)
+                    self.get_logger().info(f'{s.name}: マーカー ({goal[0]:.1f}, {goal[1]:.1f}) の '
+                                           f'{s.standoff:.1f} m 手前 ({p[0]:.1f}, {p[1]:.1f}) で止まります')
                 waypoints.append(p)
                 labels.append(s.name)
                 came_from = p

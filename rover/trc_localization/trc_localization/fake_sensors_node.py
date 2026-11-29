@@ -160,13 +160,13 @@ class FakeSensors(Node):
         # 3D 表示用（本当の姿勢の車体と点群）。重いときは view_3d:=false
         self.view_3d = bool(self.declare_parameter('view_3d', True).value)
         self.robot_pub = self.create_publisher(MarkerArray, '/fake/robot', 10)
-        self.cloud_map_pub = self.create_publisher(PointCloud2, '/fake/cloud_map', 5)   # 転倒・転落の間、毎回出す（残らない）
+        self.cloud_map_pub = self.create_publisher(PointCloud2, '/fake/cloud_map', 5)
         self.truth_path = Path()
         self.truth_path.header.frame_id = 'map'
 
         if self.publish_cloud:
             self.rng = np.random.default_rng(0)
-            if self.world_kind == 'bare':
+            if self.world_kind == 'bare' or self.layout == 'trc':     # 競技フィールドには散らばった物を置かない
                 self.world = np.empty((0, 3))
             elif self.world_kind == 'default':
                 self.world = fake_world.make_world(seed=0)
@@ -182,6 +182,12 @@ class FakeSensors(Node):
             self.world = fake_world.place_on(self.terrain, self.world)
             if not self.cloud_ground:
                 self.ground = np.empty((0, 3))
+            elif self.layout == 'trc':          # 競技フィールド全体（約 78 m 四方）に地面の点を置く
+                cx, cy = fake_world.TRC_FIELD_CENTER
+                c, s = math.cos(self.heading0), math.sin(self.heading0)
+                self.ground = fake_world.make_ground_grid(
+                    self.terrain, seed=0, size=fake_world.TRC_FIELD_SIZE, spacing=0.15,
+                    center=(c * cx - s * cy, s * cx + c * cy))
             elif self.sandy or self.realistic_cloud:
                 self.ground = fake_world.make_ground_grid(self.terrain, seed=0)
             else:

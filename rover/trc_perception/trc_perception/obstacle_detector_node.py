@@ -56,6 +56,7 @@ class ObstacleDetector(Node):
             self_radius=float(self.declare_parameter('self_radius', d.self_radius).value),
             max_range=float(self.declare_parameter('max_range', d.max_range).value),
             max_slope=float(self.declare_parameter('max_slope', d.max_slope).value),
+            steep_grade=float(self.declare_parameter('steep_grade', d.steep_grade).value),
         )
         self.corridor_width = float(self.declare_parameter('corridor_width', 1.0).value)
         self.corridor_length = float(self.declare_parameter('corridor_length', 5.0).value)
@@ -70,6 +71,7 @@ class ObstacleDetector(Node):
         self.persist = om.PersistenceFilter(int(self.declare_parameter('persist_scans', 3).value),
                                             float(self.declare_parameter('persist_cell', 0.3).value))
         self.fixed_frame = self.declare_parameter('fixed_frame', 'odom').value
+        self.steep_near = float(self.declare_parameter('steep_near', 1.5).value)   # この内側の急な斜面は使わない [m]
         # 手がかりの少なさ：障害物の点（舞う砂を消したあと）が min_feature_points 未満のスキャンが
         # feature_scans 回続いたら「少ない」、その 2 倍以上が同じ回数続いたら「戻った」
         self.min_feature_points = int(self.declare_parameter('min_feature_points', 100).value)
@@ -154,14 +156,22 @@ class ObstacleDetector(Node):
         if self.gravity is not None:
             roll, pitch = om.tilt_from_gravity(self.gravity)
             pts = pts @ om.level_matrix(roll, pitch).T
-        obs_mask, ground_mask = om.segment(pts, self.params)
+        obs_mask, ground_mask, steep_mask = om.segment(pts, self.params, return_steep=True)
+        # 急な斜面のうち、すぐそば（steep_near 以内）のものは除く。もう車体がその斜面の上にいるときに
+        # 足もとまで「障害物」になると、どこへも動けなくなる（trc_full で起きた）
+        near = np.hypot(pts[:, 0], pts[:, 1]) < self.steep_near
+        obs_mask &= ~(steep_mask & near)
         obstacles = pts[obs_mask]
+        steep = steep_mask[obs_mask]
         if self.persist.scans > 1:
             fixed = self.lookup_fixed(msg.header.stamp)
             if fixed is not None:
-                obstacles = obstacles[self.persist.apply(om.transform_points(obstacles, *fixed))]
+                keep = self.persist.apply(om.transform_points(obstacles, *fixed))
+                obstacles, steep = obstacles[keep], steep[keep]
 
-        dist = om.front_distance(obstacles, self.corridor_width, self.corridor_length, self.front_offset)
+        # 前方の帯（安全停止）は、ぶつかる物だけで判断する。急な斜面は経路計画で避ける
+        dist = om.front_distance(obstacles[~steep], self.corridor_width, self.corridor_length,
+                                 self.front_offset)
         limit = self.stop_distance + (self.release_margin if self.was_stop else 0.0)
         stop = dist < limit
         header = msg.header

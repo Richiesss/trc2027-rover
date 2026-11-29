@@ -42,7 +42,7 @@ class Scenario:
     timeout: float = 150.0
     max_pos_err: float = 0.5        # これを超えたら不合格 [m]
     expect_reach: bool = True
-    course: bool = False            # True：緯度・経度のチェックポイントを回る（mission_node）
+    course: str = ''                # コース名（fake_world.COURSES）：緯度・経度のチェックポイントを回る（mission_node）
     max_safety_stops: int = None    # 安全停止がこの回数を超えたら不合格（舞う砂でむやみに止まらないか）
 
 
@@ -69,9 +69,9 @@ SCENARIOS = [
     Scenario('clutter', '岩が 11 個ばらまかれた中を抜けて 14 m 先へ', {'layout': 'clutter'}, waypoints='14,0'),
     Scenario('square', '4 地点を回る（約 60 m）', waypoints='18,-10;18,0;0,-10;0,0', timeout=320.0),
     Scenario('checkpoints', '緯度・経度のチェックポイント 2 つを跨ぎ切って最後の地点へ', {'layout': 'checkpoints'},
-             course=True, timeout=240.0),
+             course='checkpoints', timeout=240.0),
     Scenario('checkpoints_h200', '同じコースを、スタートの向き 東から 200° で', {'layout': 'checkpoints',
-             'heading_deg': '200.0'}, course=True, timeout=240.0),
+             'heading_deg': '200.0'}, course='checkpoints', timeout=240.0),
     # --- 砂地（fake_terrain.py）---
     Scenario('sand_dunes', '砂地：登れる砂丘を 2 つ越えて 18 m 先へ（空転 15 %、通り道に物はない）',
              {'layout': 'open', 'terrain': 'dunes', 'slip': '0.15'}, timeout=200.0),
@@ -86,9 +86,15 @@ SCENARIOS = [
     Scenario('sand_bare', '砂地：周りに何もない模様のない砂地で、GNSS が 15 秒後から 30 秒途切れる',
              {'world': 'bare', 'ground_mode': 'resample', 'slip': '0.1', 'gnss_events': '15:30:outage'},
              max_pos_err=1.0),
+    # --- 鳥取ローバーチャレンジを想定したコース（fake_world.TRC_*）---
+    Scenario('trc_entry', '本番想定：約 45×50 m のフィールドでチェックポイント 4 つ → ゴール（砂地・空転 15 %）',
+             {'layout': 'trc', 'terrain': 'trc', 'slip': '0.15'}, course='trc', timeout=1800.0, max_pos_err=1.0),
+    Scenario('trc_full', '本番想定：同じコースで、CP3 のあと斜面ゾーンの台地（高さ 2.5 m）に登って俯瞰撮影地点に寄る',
+             {'layout': 'trc', 'terrain': 'trc', 'slip': '0.15'}, course='trc_full', timeout=1800.0,
+             max_pos_err=1.0),
     Scenario('sand_course', '砂地：砂丘・空転・舞う砂の中で、チェックポイント 2 つを回る',
              {'layout': 'checkpoints', 'terrain': 'dunes', 'slip': '0.15', 'dust': '1.0'},
-             course=True, timeout=300.0),
+             course='checkpoints', timeout=300.0),
 ]
 HALF_LENGTH = 0.6                   # 機体の長さ 1.2 m（規定の上限）の半分
 
@@ -279,7 +285,8 @@ def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float):
     if sc.course:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from make_sim_mission import write_sim_mission
-        mission = write_sim_mission(str(log_dir / f'mission_{sc.name}'), float(sc.args.get('heading_deg', 90.0)))
+        mission = write_sim_mission(str(log_dir / f'mission_{sc.name}'), float(sc.args.get('heading_deg', 90.0)),
+                                    course=sc.course)
         args.append(f'mission:={mission}')
     log_path = log_dir / f'scenario_{sc.name}.log'
     with open(log_path, 'w') as log:
@@ -328,18 +335,34 @@ def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float):
     if sc.expect_reach and not reached:
         problems.append('着かない' if done_time is None else f'ウェイポイントを {mon.skipped} 個飛ばした')
     crossed = ''
+    score = ''
     if sc.course:
         from trc_localization import fake_world as fw
         from trc_navigation import mission as ms
+        spec = fw.COURSES[sc.course]
         results = []
-        for step in fw.CHECKPOINT_ROUTE:
+        for step in spec['route']:
             if 'checkpoint' in step:
-                a, b = (fw.CHECKPOINT_MARKERS[i] for i in step['checkpoint'])
+                a, b = (spec['markers'][i] for i in step['checkpoint'])
                 results.append((step['name'], ms.crossed_fully(mon.truth, a, b, HALF_LENGTH)))
         crossed = ' '.join(f'{n}{"○" if ok else "×"}' for n, ok in results)
         missed = [n for n, ok in results if not ok]
         if missed:
             problems.append(f'{"・".join(missed)} を跨ぎ切っていない')
+        t = np.array(mon.truth) if mon.truth else np.empty((0, 2))
+        if spec.get('field') and len(t):
+            (x0, x1), (y0, y1) = spec['field']
+            if np.any((t[:, 0] < x0) | (t[:, 0] > x1) | (t[:, 1] < y0) | (t[:, 1] > y1)):
+                problems.append('フィールドの外に出た')
+        if spec.get('goal') and len(t):
+            # 本番の採点：ゴールのマーカーから機体のいちばん近い所まで。車体の半分（0.5 m）を引いて近似する
+            gx, gy = spec['goal']
+            d_goal = max(0.0, math.hypot(t[-1, 0] - gx, t[-1, 1] - gy) - 0.5)
+            p_goal = max(0.0, 1.0 - (0.0 if d_goal < 0.2 else d_goal) / 10.0)
+            used = done_time if done_time else 1800.0
+            p_time = max(0.0, 1.0 - used / 1800.0) if not missed and done_time else 0.0
+            score = (f'CP {len(results) - len(missed)}/{len(results)}・ゴールまで {d_goal:.2f} m（ゴール点 {p_goal:.2f}）'
+                     f'・{used / 60:.1f} 分（時間点 {p_time:.2f}）')
     if mon.dead:
         problems.append(f'{mon.dead}した')
     if mon.end_reason != 'finished' and not mon.end_reason.startswith('時間切れ'):
@@ -358,6 +381,7 @@ def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float):
         'problems': '・'.join(problems),
         'time_s': round(done_time, 1) if done_time else '',
         'checkpoints': crossed,
+        'score': score,
         'clearance_m': round(clear, 2),
         'pos_err_mean_m': round(float(np.nanmean(pe)), 3),
         'pos_err_max_m': round(float(np.nanmax(pe)), 3),
@@ -406,6 +430,7 @@ def main():
                   f'位置誤差 平均 {r["pos_err_mean_m"]} / 最大 {r["pos_err_max_m"]} m  '
                   f'向き誤差 最大 {r["yaw_err_max_deg"]}°  安全停止 {r["safety_stops"]} 回'
                   + (f'  通過 {r["checkpoints"]}' if r['checkpoints'] else '')
+                  + (f'\n      採点の目安：{r["score"]}' if r['score'] else '')
                   + (f'  （{r["problems"]}）' if r['problems'] else ''), flush=True)
     except KeyboardInterrupt:
         print('中断しました', file=sys.stderr)
