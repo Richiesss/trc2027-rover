@@ -94,3 +94,10 @@ def test_load_order(tmp_path):
     f = tmp_path / 'm.yaml'
     f.write_text('order: auto\nroute:\n  - latlon: [35.0, 134.0]\n')
     assert ms.load_order(str(f)) == 'auto'
+
+
+def test_same_distance():
+    from trc_navigation import mission as m
+    a, b = (35.54, 134.23), (35.54 + 10.0 / 111320.0, 134.23)     # 北へ約 10 m
+    assert m.same_distance(a, b, (0.0, 0.0), (7.0, 7.1))          # 向きが違っても距離が合えばよい
+    assert not m.same_distance(a, b, (0.0, 0.0), (0.0, 0.0))      # 同じ答えが 2 回届いた

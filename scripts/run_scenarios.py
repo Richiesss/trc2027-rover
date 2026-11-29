@@ -134,6 +134,12 @@ def stop_leftovers():
     time.sleep(2.0)
     subprocess.run(['pkill', '-u', me, '-KILL', '-f', NODE_PATTERN], check=False)
     time.sleep(0.5)
+    # 止めたノードの共有メモリ（/dev/shm/fastrtps_*）が残ると、次のノードが通信できずに止まることがある。
+    # fastdds shm clean は、どのプロセスも使っていないものだけを消す（この試験自身のものは残る）
+    try:
+        subprocess.run(['fastdds', 'shm', 'clean'], check=False, capture_output=True, timeout=20)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        pass
 
 
 def warn_other_users():
