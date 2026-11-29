@@ -26,8 +26,11 @@ DEFAULT_LAT0, DEFAULT_LON0 = 35.5400, 134.2300      # fake_sensors_node の既�
 
 def write_sim_mission(out_dir: str, heading_deg: float = 90.0, lat0: float = DEFAULT_LAT0,
                       lon0: float = DEFAULT_LON0, course: str = 'checkpoints') -> str:
+    from trc_localization import fake_course
     from trc_localization import fake_world as fw
-    spec = fw.COURSES[course]
+    spec = fake_course.get_course(course)
+    if 'heading_deg' in spec:                          # 乱数のコースは、スタートの向きもコースが決める
+        heading_deg = spec['heading_deg']
     os.makedirs(out_dir, exist_ok=True)
     h0 = math.radians(heading_deg)
     csv_path = os.path.join(out_dir, 'markers.csv')
@@ -38,6 +41,8 @@ def write_sim_mission(out_dir: str, heading_deg: float = 90.0, lat0: float = DEF
             f.write(f'{mid}, {lat:.8f}, {lon:.8f}\n')
     lines = ['# シミュレーター用（scripts/make_sim_mission.py で作成）',
              f'# コース：{course}、スタートの向き：東から {heading_deg:.0f}°、基準点 {lat0}, {lon0}']
+    for line in spec.get('info', []):
+        lines.append(f'# {line}')
     if course != 'checkpoints':
         lines += ['# 注意：本番で座標が配られるのは CP1 の 1 組だけ。ほかのマーカーとゴールは、',
                   '#       探索・画像からの推定で求める想定（まだ作っていない）ので、本当の位置を入れている']
@@ -75,8 +80,8 @@ def main():
     ap.add_argument('--heading-deg', type=float, default=90.0, help='sim_test の heading_deg と同じ値にする')
     ap.add_argument('--lat0', type=float, default=DEFAULT_LAT0)
     ap.add_argument('--lon0', type=float, default=DEFAULT_LON0)
-    ap.add_argument('--course', default='checkpoints', choices=['checkpoints', 'trc', 'trc_full', 'trc_auto', 'trc_shuffled'],
-                    help='checkpoints（小さな試験コース）/ trc（鳥取ローバーチャレンジ想定）/ trc_full（＋俯瞰撮影地点）/ trc_auto（同じ寄り道を経由地点なしで）/ trc_shuffled（順番ばらばら → 自動で並べ替え）')
+    ap.add_argument('--course', default='checkpoints',
+                    help='checkpoints（小さな試験コース）/ trc（鳥取ローバーチャレンジ想定）/ trc_full（＋俯瞰撮影地点）/ trc_auto（同じ寄り道を経由地点なしで）/ trc_shuffled（順番ばらばら → 自動で並べ替え）/ random:N（乱数のコース N。スタートの向きもコースが決めるので --heading-deg は使わない）')
     a = ap.parse_args()
     path = write_sim_mission(os.path.expanduser(a.out_dir), a.heading_deg, a.lat0, a.lon0, a.course)
     print(f'作りました: {path}')

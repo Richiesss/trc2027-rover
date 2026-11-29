@@ -57,6 +57,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import Imu, NavSatFix, NavSatStatus, PointCloud2, PointField
 
+from trc_localization import fake_course
 from trc_localization import fake_gnss
 from trc_localization import fake_rovers as fr
 from trc_localization import fake_terrain as ft
@@ -93,6 +94,9 @@ class FakeSensors(Node):
         super().__init__('fake_sensors')
         any_number = ParameterDescriptor(dynamic_typing=True)   # 200 のような整数でも受け付ける
         self.heading0 = math.radians(float(self.declare_parameter('heading_deg', 90.0, any_number).value))
+        # 乱数のコース（layout:=random。fake_course.py）：地形・物体・スタートの向き・ほかのローバーを course_seed から作る
+        self.course_seed = int(self.declare_parameter('course_seed', 0).value)
+        self.course = None
         # GNSS が途切れる区間（スタートからの秒数）。LiDAR オドメトリだけで位置を保てるかを試す
         self.outage_start = float(self.declare_parameter('gnss_outage_start', -1.0, any_number).value)
         self.outage_duration = float(self.declare_parameter('gnss_outage_duration', 10.0, any_number).value)
@@ -128,6 +132,11 @@ class FakeSensors(Node):
         # --- 試験用のトラブル（シナリオ試験で使う。すべて既定では起きない）---
         # 障害物の配置：default / gap / narrow / dead_end / clutter（fake_world.make_layout）
         self.layout = self.declare_parameter('layout', 'default').value
+        if self.layout == 'random':
+            self.course = fake_course.random_course(self.course_seed)
+            self.heading0 = math.radians(self.course['heading_deg'])     # heading_deg より優先
+            for line in self.course['info']:
+                self.get_logger().info(line)
         # GNSS の劣化 "開始秒:続く秒:種類; ..."。種類は outage（途切れ）/ float（RTK Float）/ single（単独測位）/ nocov（精度不明の単独測位）
         self.gnss_events = parse_events(self.declare_parameter('gnss_events', '').value)
         # GNSS が RTK Fix のふりをして 1 回だけ跳ぶ（マルチパス）。"秒:距離[m]"
@@ -139,7 +148,11 @@ class FakeSensors(Node):
 
         # --- 砂地の試験（fake_terrain.py）---
         # 地形：flat（これまでどおり、車体は水平）/ dunes / steep / pit
-        self.terrain = ft.Terrain(self.declare_parameter('terrain', 'flat').value, self.heading0)
+        terrain_kind = self.declare_parameter('terrain', 'flat').value
+        if self.course is not None:                      # 乱数のコースは、コースの地形を使う
+            self.terrain = ft.Terrain('random', self.heading0, features=self.course['features'])
+        else:
+            self.terrain = ft.Terrain(terrain_kind, self.heading0)
         sd = ft.SandParams()
         self.sand = ft.SandParams(
             slip=float(self.declare_parameter('slip', sd.slip, any_number).value),
@@ -160,7 +173,10 @@ class FakeSensors(Node):
         if self.ground_mode not in ('fixed', 'resample'):
             raise ValueError(f'ground_mode は fixed か resample: {self.ground_mode}')
         # ほかのチームのローバー（map 座標）
-        self.rovers = fr.parse_rovers(self.declare_parameter('rovers', '').value)
+        rovers_text = self.declare_parameter('rovers', '').value
+        if self.course is not None and not rovers_text:  # 指定がなければ、コースのローバー
+            rovers_text = self.course['rovers']
+        self.rovers = fr.parse_rovers(rovers_text)
         self.rover_body = fr.body_points(np.random.default_rng(5))
         self.move_start = None                # このローバーが最初に動き出した時刻（ほかのローバーの時計の 0）
         self.sandy = (not self.terrain.flat) or self.sand.slip > 0.0 or bool(self.sand.soft_sand) \
@@ -193,7 +209,7 @@ class FakeSensors(Node):
 
         if self.publish_cloud:
             self.rng = np.random.default_rng(0)
-            if self.world_kind == 'bare' or self.layout == 'trc':     # 競技フィールドには散らばった物を置かない
+            if self.world_kind == 'bare' or self.layout in ('trc', 'random'):   # 競技フィールドには散らばった物を置かない
                 self.world = np.empty((0, 3))
             elif self.world_kind == 'default':
                 self.world = fake_world.make_world(seed=0)
@@ -209,7 +225,7 @@ class FakeSensors(Node):
             self.world = fake_world.place_on(self.terrain, self.world)
             if not self.cloud_ground:
                 self.ground = np.empty((0, 3))
-            elif self.layout == 'trc':          # 競技フィールド全体（約 78 m 四方）に地面の点を置く
+            elif self.layout in ('trc', 'random'):   # 競技フィールド全体（約 78 m 四方）に地面の点を置く
                 cx, cy = fake_world.TRC_FIELD_CENTER
                 c, s = math.cos(self.heading0), math.sin(self.heading0)
                 self.ground = fake_world.make_ground_grid(
@@ -432,7 +448,7 @@ class FakeSensors(Node):
         mx = c * world[:, 0] - s * world[:, 1]
         my = s * world[:, 0] + c * world[:, 1]
         keep = ~((mx >= x0) & (mx <= x1) & (my >= y0) & (my <= y1))
-        lay = fake_world.make_layout(name)
+        lay = self.course['objects'] if name == 'random' else fake_world.make_layout(name)
         c, s = math.cos(self.heading0), math.sin(self.heading0)   # map → ENU
         lay_enu = np.c_[c * lay[:, 0] - s * lay[:, 1], s * lay[:, 0] + c * lay[:, 1], lay[:, 2]]
         self.get_logger().info(f'障害物の配置: {name}')

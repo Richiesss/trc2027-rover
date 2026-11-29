@@ -178,14 +178,22 @@ class MissionNode(Node):
         # 直前の点との距離が、緯度・経度から求めた距離と合わなければ、はじめから直し直す
         if i > 0 and not ms.same_distance(conv['points'][i - 1], conv['points'][i], conv['xy'][i - 1], (p.x, p.y)):
             conv['restarts'] = conv.get('restarts', 0) + 1
-            if conv['restarts'] <= 10:
-                self.get_logger().warn(f'fromLL の答え（{i + 1} 点目）が前の点との距離と合わないので、'
-                                       f'はじめから直し直します（{conv["restarts"]} 回目）')
-                conv['xy'] = [None] * len(conv['points'])
-                conv['index'] = 0
+            d_ll = ms.latlon_distance(conv['points'][i - 1], conv['points'][i])
+            d_xy = math.hypot(p.x - conv['xy'][i - 1][0], p.y - conv['xy'][i - 1][1])
+            self.get_logger().warn(f'fromLL の答え（{i + 1} 点目）が前の点との距離と合わないので、'
+                                   f'はじめから直し直します（{conv["restarts"]} 回目。緯度・経度では {d_ll:.2f} m、'
+                                   f'答えでは {d_xy:.2f} m）')
+            conv['xy'] = [None] * len(conv['points'])
+            conv['index'] = 0
+            if conv['restarts'] % 10:
                 self.send_conversion()
-                return
-            self.get_logger().error('fromLL の答えが何度やっても合いません。そのまま使います')
+            else:
+                # 10 回続けて合わない：すぐ頼み直しても同じ答えが返ってくるので、少し待ってから
+                # （定期の見回りが、返事の来ない点として頼み直す）。合わない答えのまま走ることはしない
+                self.get_logger().error('fromLL の答えが 10 回続けて合いません。少し待ってから頼み直します',
+                                        throttle_duration_sec=10.0)
+                conv['started'] = self.get_clock().now()
+            return
         conv['xy'][i] = (p.x, p.y)
         conv['index'] += 1
         if conv['index'] < len(conv['points']):

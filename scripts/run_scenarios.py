@@ -381,7 +381,8 @@ def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float):
     if sc.course:
         from trc_localization import fake_world as fw
         from trc_navigation import mission as ms
-        spec = fw.COURSES[sc.course]
+        from trc_localization import fake_course
+        spec = fake_course.get_course(sc.course)
         results = []
         for step in spec['route']:
             if 'checkpoint' in step:
@@ -437,19 +438,48 @@ def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float):
     }
 
 
+def parse_seeds(text: str):
+    """'10' → 1〜10、'3-7' → 3〜7、'1,4,9' → 1・4・9。"""
+    text = text.strip()
+    if text.isdigit():
+        return list(range(1, int(text) + 1))
+    out = []
+    for part in text.split(','):
+        part = part.strip()
+        if '-' in part:
+            a, b = part.split('-', 1)
+            out += list(range(int(a), int(b) + 1))
+        elif part:
+            out.append(int(part))
+    return out
+
+
+def random_scenario(seed: int) -> Scenario:
+    """乱数のコース seed を回すシナリオ。地形・物体・スタートの向き・ほかのローバーはコースが決める。"""
+    from trc_localization import fake_course
+    c = fake_course.random_course(seed)
+    return Scenario(f'random_{seed}', ' / '.join(c['info']),
+                    {'layout': 'random', 'course_seed': str(seed), 'slip': '0.15',
+                     'heading_deg': f'{c["heading_deg"]:.1f}'},
+                    course=f'random:{seed}', timeout=1800.0, max_pos_err=1.0)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--only', default='', help='カンマ区切りのシナリオ名')
     ap.add_argument('--list', action='store_true', help='シナリオの一覧を出して終わる')
     ap.add_argument('--timeout-scale', type=float, default=1.0, help='時間切れまでの秒数の倍率（遅い機体用）')
     ap.add_argument('--log-dir', default=os.path.expanduser('~/trc2027/logs'))
+    ap.add_argument('--random', default='',
+                    help='乱数のコース（fake_course.py）を回す。"10"（1〜10 番）、"3-7"、"1,4,9" のように番号を書く。'
+                         '--only と一緒に使うと両方回す')
     a = ap.parse_args()
 
     if a.list:
         for sc in SCENARIOS:
             print(f'{sc.name:16s} {sc.desc}')
         return 0
-    chosen = SCENARIOS
+    chosen = [] if a.random else SCENARIOS
     if a.only:
         names = [n.strip() for n in a.only.split(',') if n.strip()]
         unknown = set(names) - {s.name for s in SCENARIOS}
@@ -457,6 +487,8 @@ def main():
             print(f'知らないシナリオ: {", ".join(sorted(unknown))}（--list で一覧）', file=sys.stderr)
             return 2
         chosen = [s for s in SCENARIOS if s.name in names]
+    if a.random:
+        chosen = chosen + [random_scenario(n) for n in parse_seeds(a.random)]
 
     warn_other_users()
     import rclpy

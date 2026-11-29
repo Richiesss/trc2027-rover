@@ -77,7 +77,7 @@ def make_rock(x: float, y: float, size: float = 0.8, height: float = 0.5, seed: 
 # 試験用の配置。座標はスタート地点が原点、x がスタート時の前方、y が左（map 座標と同じ）。
 # 置く前に、この範囲にある元の仮想フィールドの物体は取り除く（配置どうしが混ざらないように）。
 LAYOUT_ZONE = ((1.0, 17.0), (-8.0, 8.0))
-LAYOUTS = ('default', 'gap', 'narrow', 'dead_end', 'clutter', 'checkpoints', 'open', 'trc')
+LAYOUTS = ('default', 'gap', 'narrow', 'dead_end', 'clutter', 'checkpoints', 'open', 'trc', 'random')   # random は fake_course
 
 
 def _wall(rng, x0, y0, x1, y1, height=0.6, thickness=0.3, density=300):
