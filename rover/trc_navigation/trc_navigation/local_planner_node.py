@@ -47,6 +47,9 @@
 
 import bisect
 import math
+import threading
+import time
+import traceback
 from collections import deque
 
 import numpy as np
@@ -150,6 +153,9 @@ class LocalPlanner(Node):
         self.path = None
         self.path_goal = None
         self.path_failed = False
+        self.path_for = None                             # self.path がどの目標への道筋か
+        self.replan_requested = False
+        self.replan_thread = None
         # --- 動く物 ---
         self.movers = None                               # ((K, 5) map 座標 [x, y, vx, vy, r], 測った時刻 [s], 受信時刻)
         self.yield_range = dp('yield_range', 5.0)        # この距離に動く物がいるときだけ、道を譲る [m]
@@ -389,8 +395,12 @@ class LocalPlanner(Node):
 
         x, y, yaw, _ = self.pose
         gx, gy = self.waypoints[0]
-        if self.path is not None and self.path_goal is not None:
-            gx, gy = self.path_goal                       # 目標が障害物に近いときは代わりの点
+        # 道筋は別のスレッドが入れ替えるので、いまの目標への道筋かを確かめて一度に取り出す
+        path, path_goal, path_for = self.path, self.path_goal, self.path_for
+        if path is None or path_goal is None or path_for != self.waypoints[0]:
+            path, path_goal = None, None
+        if path_goal is not None:
+            gx, gy = path_goal                            # 目標が障害物に近いときは代わりの点
         goal = dwa.to_base(x, y, yaw, np.array([[gx, gy]]))[0]
         if math.hypot(*goal) < self.goal_tolerance:
             self.get_logger().info(f'ウェイポイント ({gx:.1f}, {gy:.1f}) に着きました')
@@ -431,8 +441,8 @@ class LocalPlanner(Node):
 
         # 目指す点：地図の道筋の lookahead 先（道筋がなければ目標そのもの）
         target = goal
-        if self.path is not None and math.hypot(*goal) > self.lookahead:
-            tx, ty = gp.lookahead_point(self.path, (x, y), self.lookahead)
+        if path is not None and math.hypot(*goal) > self.lookahead:
+            tx, ty = gp.lookahead_point(path, (x, y), self.lookahead)
             target = dwa.to_base(x, y, yaw, np.array([[tx, ty]]))[0]
         movers = self.current_movers()
         now_s = self.get_clock().now().nanoseconds * 1e-9
@@ -565,28 +575,57 @@ class LocalPlanner(Node):
 
     # --- 地図の上で道筋を探す（1 Hz）---
     def replan(self):
+        """道筋の引き直しを頼む。計算は別のスレッドで行う。
+
+        広い範囲（40 m）の A* は Jetson で 1 秒近くかかり、その間 10 Hz の速度指令（step）が止まって
+        「位置が来ていない」「障害物が来ていない」で止まっていた（trc-dev、台地へ向かうとき）。
+        """
+        goal = self.waypoints[0] if self.waypoints else None
+        if goal is None or self.path_for != goal:
+            self.path, self.path_goal, self.path_for = None, None, None   # 前の目標の道筋は使わない
+        self.replan_requested = True
+        if self.replan_thread is None or not self.replan_thread.is_alive():
+            self.replan_thread = threading.Thread(target=self._replan_worker, daemon=True)
+            self.replan_thread.start()
+
+    def _replan_worker(self):
+        while self.replan_requested and rclpy.ok():
+            self.replan_requested = False
+            t0 = time.perf_counter()
+            try:
+                self._replan_once()
+            except Exception:                        # noqa: BLE001
+                self.get_logger().error('道筋の計算でエラー:\n' + traceback.format_exc())
+            took = time.perf_counter() - t0
+            if took > 1.0:
+                self.get_logger().info(f'道筋の計算に {took:.1f} 秒かかりました', throttle_duration_sec=30.0)
+
+    def _replan_once(self):
         self.update_terrain()
         if self.pose is None or not self.waypoints:
-            self.path = None
+            self.path, self.path_goal, self.path_for = None, None, None
             self.publish_map()
             return
         x, y = self.pose[0], self.pose[1]
         goal = self.waypoints[0]
         wide = self.wide_goal == goal
-        self.path, self.path_goal = gp.plan_path_robust(self.grid, (x, y), goal, min_inflate=self.p.robot_radius,
-                                                        margin=self.wide_margin if wide else None)
-        if self.path is None and not wide:
+        path, path_goal = gp.plan_path_robust(self.grid, (x, y), goal, min_inflate=self.p.robot_radius,
+                                              margin=self.wide_margin if wide else None)
+        if path is None and not wide:
             # まわり 15 m の中に道がない（急な斜面を大きく回り込む必要がある）ときは、フィールド全体で探す
-            self.path, self.path_goal = gp.plan_path_robust(self.grid, (x, y), goal, min_inflate=self.p.robot_radius,
-                                                            margin=self.wide_margin)
-            if self.path is not None:
+            path, path_goal = gp.plan_path_robust(self.grid, (x, y), goal, min_inflate=self.p.robot_radius,
+                                                  margin=self.wide_margin)
+            if path is not None:
                 self.wide_goal = goal
                 self.get_logger().info(f'近くに道がないので、広い範囲で道を探しました（目標 ({goal[0]:.1f}, {goal[1]:.1f})）')
-        if self.path is not None and math.hypot(self.path_goal[0] - goal[0], self.path_goal[1] - goal[1]) > 0.01:
+        if not self.waypoints or self.waypoints[0] != goal:
+            return                                   # 計算している間に目標が変わった
+        self.path, self.path_goal, self.path_for = path, path_goal, goal
+        if path is not None and math.hypot(path_goal[0] - goal[0], path_goal[1] - goal[1]) > 0.01:
             self.get_logger().info(f'目標 ({goal[0]:.1f}, {goal[1]:.1f}) は障害物に近いので、'
-                                   f'({self.path_goal[0]:.1f}, {self.path_goal[1]:.1f}) を目指します',
+                                   f'({path_goal[0]:.1f}, {path_goal[1]:.1f}) を目指します',
                                    throttle_duration_sec=10.0)
-        if self.path is None:
+        if path is None:
             if not self.path_failed:
                 self.get_logger().warn('地図の上で目標までの道筋が見つかりません。目標へまっすぐ向かいます')
             self.path_failed = True
@@ -594,15 +633,15 @@ class LocalPlanner(Node):
             if self.path_failed:
                 self.get_logger().info('道筋が見つかりました')
             self.path_failed = False
-            self.publish_global_path()
+            self.publish_global_path(path)
         self.publish_map()
 
     # --- 表示 ---
-    def publish_global_path(self):
+    def publish_global_path(self, points):
         path = Path()
         path.header.stamp = self.get_clock().now().to_msg()
         path.header.frame_id = 'map'
-        for px, py in self.path:
+        for px, py in points:
             ps = PoseStamped()
             ps.header = path.header
             ps.pose.position.x, ps.pose.position.y = float(px), float(py)

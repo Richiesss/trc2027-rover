@@ -88,3 +88,28 @@ def test_mover_detected_among_drifting_static_objects():
         tr.update(pts, t)
     m = tr.moving_tracks(t)
     assert len(m) == 1 and abs(m[0].velocity[1] - 0.4) < 0.1
+
+
+def test_growing_cluster_is_not_moving():
+    rng = np.random.default_rng(7)
+    tr = tk.MovingTracker()
+    for k in range(30):                              # 見え方が変わって、片側だけ 0.4 m/s で伸びていく（ふちの見え隠れ）
+        t = k * 0.1
+        length = 0.4 + 0.04 * k
+        pts = np.c_[rng.uniform(0.0, length, 80) + 4.0, rng.uniform(-0.2, 0.2, 80)]
+        tr.update(pts, t)
+    assert tr.moving_tracks() == []
+
+
+def test_odom_rotation_error_does_not_make_static_objects_move():
+    rng = np.random.default_rng(8)
+    tr = tk.MovingTracker()
+    centers = np.array([(3, 3), (-4, 2), (6, -5), (1, -7), (-6, -6)], dtype=float)
+    for k in range(40):
+        t = k * 0.1
+        a = 0.15 * t                                  # odom の向きが 0.15 rad/s でずれていく（その場で回っている間）
+        c, s = np.cos(a), np.sin(a)
+        rc = centers @ np.array([[c, -s], [s, c]]).T
+        pts = np.vstack([box(x, y, rng) for x, y in rc])
+        tr.update(pts, t)
+    assert tr.moving_tracks() == []

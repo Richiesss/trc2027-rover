@@ -44,6 +44,8 @@ class TrackerParams:
     min_moving_points: int = 12    # 点がこれより少ないかたまりは「動いている」にしない（舞い上がった砂の塊）
     min_static: int = 3            # odom のずれを打ち消すのに使う、止まったトラックの最少数
     agree: float = 0.1             # 中央値からこれ以内に動いたトラックを「同じずれ」とみなす [m]
+    extent_ratio: float = 0.8      # window 秒の間の大きさの変化が、動いた距離 × これ以上なら「動いている」にしない
+    min_extent_change: float = 0.2  # 　ただし、これまでの変化は許す [m]
 
 
 @dataclass
@@ -67,6 +69,7 @@ class Track:
     still_since: float = None
     index: np.ndarray = None       # 今回のスキャンで結び付いた点の番号（なければ None）
     points: int = 0                # 今回のかたまりの点の数
+    extents: deque = field(default_factory=lambda: deque(maxlen=60))   # (時刻, いちばん長い辺)
 
     def predict(self, t: float) -> np.ndarray:
         return self.center + self.velocity * max(0.0, t - self.last_time)
@@ -192,6 +195,7 @@ class MovingTracker:
                 tr.velocity = np.zeros(2)
             tr.center, tr.radius, tr.last_time, tr.index = c.center, c.radius, t, c.index
             tr.points = len(c.index)
+            tr.extents.append((t, c.extent))
             tr.history.append((t, float(c.center[0]), float(c.center[1])))
             self._update_motion(tr, t)
             seen.append(tr)
@@ -207,25 +211,37 @@ class MovingTracker:
         return seen
 
     def compensate(self, matched, clusters):
-        """odom 座標そのもののずれ（LiDAR オドメトリが跳んだ）を打ち消す。
+        """odom 座標そのもののずれ（LiDAR オドメトリが跳んだ・向きがずれた）を打ち消す。
 
-        odom が跳ぶと、止まった物がみんな同じ向きに同じだけ動いたように見え、まとめて「動いている」に
-        なってしまった（trc-dev の trc_rovers で、台地の上り下りのとき）。止まっているトラックの動きの中央値を
-        odom のずれとみなし、これまでの記録を同じだけずらす。止まったトラックが min_static 個より少ないときはしない。
+        odom がずれると、止まった物がみんなそろって動いたように見え、まとめて「動いている」に
+        なってしまった（trc-dev の trc_rovers、台地の上り下り。その場で回ると、向きのずれで周りが回って見えた）。
+        止まっているトラックの前回 → 今回の位置から、回転＋平行移動（剛体変換）を最小二乗で求め、
+        大半のトラックがそれで説明できれば odom のずれとみなし、これまでの記録を同じように動かす。
+        止まったトラックが min_static 個より少ないときはしない。
         """
         p = self.p
-        moves = np.array([clusters[ci].center - self.tracks[ti].center
-                          for ti, ci in matched if not self.tracks[ti].moving]).reshape(-1, 2)
-        if len(moves) < p.min_static:
+        pairs = [(self.tracks[ti].center, clusters[ci].center) for ti, ci in matched if not self.tracks[ti].moving]
+        if len(pairs) < p.min_static:
             return
-        shift = np.median(moves, axis=0)
-        agree = np.hypot(moves[:, 0] - shift[0], moves[:, 1] - shift[1]) < p.agree
-        if agree.sum() < max(p.min_static, 0.5 * len(moves)) or np.hypot(*shift) < 1e-3:
+        a = np.array([x for x, _ in pairs])
+        b = np.array([y for _, y in pairs])
+        inlier = np.ones(len(a), dtype=bool)
+        for _ in range(2):                           # 1 回求めて、外れたもの（本当に動いた物）を除いてもう一度
+            rot, trans = _rigid_fit(a[inlier], b[inlier])
+            res = np.hypot(*(a @ rot.T + trans - b).T)
+            inlier = res < p.agree
+            if inlier.sum() < max(p.min_static, 0.5 * len(a)):
+                return
+        rot, trans = _rigid_fit(a[inlier], b[inlier])
+        if np.hypot(*trans) < 1e-3 and abs(rot[1, 0]) < 1e-4:
             return
-        self.odom_shift = shift
+        self.odom_shift = trans
         for tr in self.tracks:
-            tr.center = tr.center + shift
-            tr.history = deque(((t, x + shift[0], y + shift[1]) for t, x, y in tr.history), maxlen=tr.history.maxlen)
+            tr.center = rot @ tr.center + trans
+            tr.velocity = rot @ tr.velocity
+            moved = [rot @ np.array([x, y]) + trans for _, x, y in tr.history]
+            tr.history = deque(((tt, float(m[0]), float(m[1])) for (tt, _, _), m in zip(tr.history, moved)),
+                               maxlen=tr.history.maxlen)
 
     def _update_motion(self, tr: Track, t: float):
         p = self.p
@@ -241,8 +257,13 @@ class MovingTracker:
         speed = float(np.hypot(*v))
         moved = float(np.hypot(*(xy[-1] - xy[0])))
         if not tr.moving:
+            # 大きさが変わるかたまり：見る向きで見え方が変わる地形（台地のふち・斜面の陰）や、物の一部が
+            # 見え隠れしているもの。中心は動いて見えるが、物は動いていない（trc-dev の台地への上りで誤った）
+            ext = [e for tt, e in tr.extents if tt >= t - p.window]
+            # 片側だけ伸びるとき、大きさの変化は中心の動きの 2 倍になる。動く物なら、大きさはほとんど変わらない
+            steady = len(ext) >= 2 and max(ext) - min(ext) < max(p.min_extent_change, p.extent_ratio * moved)
             if (t - tr.first_time >= p.min_track_time and speed > p.moving_speed
-                    and moved > p.moving_distance and tr.points >= p.min_moving_points):
+                    and moved > p.moving_distance and tr.points >= p.min_moving_points and steady):
                 tr.moving = True
                 tr.still_since = None
         else:
@@ -268,6 +289,16 @@ class MovingTracker:
 
     def reset(self):
         self.tracks = []
+
+
+def _rigid_fit(a: np.ndarray, b: np.ndarray):
+    """b ≈ R a + t となる 2 次元の回転 R と平行移動 t（最小二乗、Kabsch 法）。"""
+    ca, cb = a.mean(axis=0), b.mean(axis=0)
+    h = (a - ca).T @ (b - cb)
+    ang = math.atan2(h[0, 1] - h[1, 0], h[0, 0] + h[1, 1])
+    c, s = math.cos(ang), math.sin(ang)
+    rot = np.array([[c, -s], [s, c]])
+    return rot, cb - rot @ ca
 
 
 def speed_of(tr: Track) -> float:
