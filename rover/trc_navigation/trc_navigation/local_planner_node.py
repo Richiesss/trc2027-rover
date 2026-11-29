@@ -6,6 +6,7 @@
   /goal_pose         geometry_msgs/PoseStamped 新しい目標（map 座標）。Foxglove の 3D パネルの「Publish pose」でも送れる
   /planner/set_waypoints nav_msgs/Path         ウェイポイントの並びをまとめて入れ替える（map 座標、mission_node が使う）
   /terrain/tilt      geometry_msgs/Vector3Stamped 車体の傾き [度]（obstacle_detector が IMU から求める）
+  /terrain/points    sensor_msgs/PointCloud2   地形の点（水平に直した base_link 座標）。高さの地図（elevation_map）を作る
   /planner/keep_in   geometry_msgs/PolygonStamped 競技フィールド（map 座標）。この外は地図で「通らない」にする
   /odometry/local    nav_msgs/Odometry         odom 座標の位置（はまったかどうかの判断に使う。GNSS の揺れが入らない）
 出力:
@@ -51,6 +52,7 @@ from sensor_msgs_py import point_cloud2 as pc2
 from std_msgs.msg import Bool, UInt8
 
 from trc_navigation import dwa
+from trc_navigation import elevation_map as em
 from trc_navigation import grid_planner as gp
 from trc_navigation import mission as ms
 
@@ -126,6 +128,16 @@ class LocalPlanner(Node):
         self.blocked_goal_steps = 0
         self.last_v = 0.0
         self.grid = gp.ObstacleGrid(gp.GridParams(inflate=self.p.robot_radius + self.p.safety_margin))
+        # 高さの地図：見た地形を覚え、急な坂を通らない・ゆるい坂を選ぶ道筋にする
+        self.use_elevation = bool(self.declare_parameter('use_elevation', True).value)
+        ed = em.ElevationParams()
+        self.elev = em.ElevationMap(em.ElevationParams(
+            size=self.grid.p.size, resolution=self.grid.p.resolution,
+            max_grade=dp('max_grade', ed.max_grade), slope_weight=dp('slope_weight', ed.slope_weight),
+            unknown_cost=dp('unknown_cost', ed.unknown_cost)))
+        self.elev_range = dp('elevation_range', 10.0)
+        self.wide_margin = dp('wide_search_margin', 40.0)  # 近くに道がないときに探す範囲 [m]
+        self.wide_goal = None    # これより遠い地形の点は使わない（傾きの誤差が大きくなる）
         self.path = None
         self.path_goal = None
         self.path_failed = False
@@ -150,6 +162,9 @@ class LocalPlanner(Node):
         self.create_subscription(Bool, '/obstacles/stop', self.on_stop, 10)
         self.create_subscription(Vector3Stamped, '/terrain/tilt', self.on_tilt, 10)
         self.create_subscription(Odometry, '/odometry/local', self.on_local, 10)
+        if self.use_elevation:
+            self.create_subscription(PointCloud2, '/terrain/points', self.on_terrain, 5)
+            self.elev_pub = self.create_publisher(PointCloud2, '/planner/elevation', 1)
         self.create_subscription(PolygonStamped, '/planner/keep_in', self.on_keep_in,
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_subscription(UInt8, '/gnss/quality',
@@ -216,6 +231,33 @@ class LocalPlanner(Node):
         if len(base):
             self.grid.clear(self.base_to_map(base, pose), getattr(self, 'last_obstacles_map', None))
         self.grid.watch(self.base_to_map(self.watch_base, pose))   # 目の前は地面が見えるはず
+
+    def on_terrain(self, msg: PointCloud2):
+        """地形の点を高さの地図に書き足す。ローバーの高さは、地図と照らし合わせて求める。"""
+        pose = self.pose_at(msg.header.stamp)
+        if pose is None:
+            return
+        pts = np.asarray(pc2.read_points_numpy(msg, field_names=('x', 'y', 'z'), skip_nans=True), dtype=float)
+        if len(pts) == 0:
+            return
+        pts = pts[np.hypot(pts[:, 0], pts[:, 1]) <= self.elev_range]
+        xy = self.base_to_map(pts[:, :2], pose)
+        self.elev.align(xy, pts[:, 2])
+        self.elev.add(xy, pts[:, 2])
+
+    def update_terrain(self):
+        """高さの地図から、通れないマスと坂の通りにくさを経路計画の地図に渡す。"""
+        if not self.use_elevation:
+            return
+        lethal, extra = self.elev.traversability()
+        if self.pose is not None:
+            # 車体のまわり（すでにいる所）は通れないにしない。足もとが急でも、そこから出られなくなるため
+            i, j = self.grid.to_cell(self.pose[0], self.pose[1])
+            k = int(math.ceil(1.0 / self.grid.p.resolution))
+            lethal = lethal.copy()
+            lethal[max(i - k, 0):i + k + 1, max(j - k, 0):j + k + 1] = False
+        self.grid.terrain_lethal = lethal
+        self.grid.terrain_extra = extra
 
     def on_keep_in(self, msg: PolygonStamped):
         poly = [(p.x, p.y) for p in msg.polygon.points]
@@ -427,13 +469,23 @@ class LocalPlanner(Node):
 
     # --- 地図の上で道筋を探す（1 Hz）---
     def replan(self):
+        self.update_terrain()
         if self.pose is None or not self.waypoints:
             self.path = None
             self.publish_map()
             return
         x, y = self.pose[0], self.pose[1]
         goal = self.waypoints[0]
-        self.path, self.path_goal = gp.plan_path_robust(self.grid, (x, y), goal, min_inflate=self.p.robot_radius)
+        wide = self.wide_goal == goal
+        self.path, self.path_goal = gp.plan_path_robust(self.grid, (x, y), goal, min_inflate=self.p.robot_radius,
+                                                        margin=self.wide_margin if wide else None)
+        if self.path is None and not wide:
+            # まわり 15 m の中に道がない（急な斜面を大きく回り込む必要がある）ときは、フィールド全体で探す
+            self.path, self.path_goal = gp.plan_path_robust(self.grid, (x, y), goal, min_inflate=self.p.robot_radius,
+                                                            margin=self.wide_margin)
+            if self.path is not None:
+                self.wide_goal = goal
+                self.get_logger().info(f'近くに道がないので、広い範囲で道を探しました（目標 ({goal[0]:.1f}, {goal[1]:.1f})）')
         if self.path is not None and math.hypot(self.path_goal[0] - goal[0], self.path_goal[1] - goal[1]) > 0.01:
             self.get_logger().info(f'目標 ({goal[0]:.1f}, {goal[1]:.1f}) は障害物に近いので、'
                                    f'({self.path_goal[0]:.1f}, {self.path_goal[1]:.1f}) を目指します',
@@ -471,13 +523,26 @@ class LocalPlanner(Node):
         msg.info.width = msg.info.height = g.n
         msg.info.origin.position.x = msg.info.origin.position.y = g.origin
         msg.info.origin.orientation.w = 1.0
-        # OccupancyGrid は行（y）ごとに並べる。ふさがり 100、通らない（はまった所）90、穴 70、見えたが少ない 30、それ以外 0
+        # OccupancyGrid は行（y）ごとに並べる。ふさがり 100、通らない（はまった所）90、急な坂 80、穴 70、
+        # 見えたが少ない 30、坂の通りにくさ 1〜25、それ以外 0
         hits = g.hits.T
         data = np.where(hits >= g.p.hits_to_occupy, 100, np.where(hits > 0, 30, 0)).astype(np.int8)
+        if g.terrain_extra is not None:
+            known = self.elev.known().T
+            slope = np.clip(g.terrain_extra.T / max(self.elev.p.slope_weight, 1e-6) * 25.0, 0, 25)
+            data = np.where((data == 0) & known, slope.astype(np.int8), data).astype(np.int8)
+        if g.terrain_lethal is not None:
+            data = np.where(g.terrain_lethal.T, 80, data).astype(np.int8)
         data = np.where(g.hazard().T, 70, data).astype(np.int8)
         data = np.where(g.blocked.T, 90, data).astype(np.int8)
         msg.data = data.ravel().tolist()
         self.map_pub.publish(msg)
+        if self.use_elevation:
+            # 高さの地図（見えたマスの中心と高さ。Foxglove で高さの色にすると地形が見える）
+            ii, jj = np.nonzero(self.elev.known())
+            cx, cy = g.to_xy(ii, jj)
+            cloud = np.c_[cx, cy, self.elev.height[ii, jj]].astype(np.float32)
+            self.elev_pub.publish(pc2.create_cloud_xyz32(msg.header, cloud))
 
     def publish_trajectory(self, traj):
         path = Path()

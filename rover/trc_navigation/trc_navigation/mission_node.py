@@ -55,6 +55,7 @@ class MissionNode(Node):
             raise SystemExit('mission_file を指定してください')
         self.steps = ms.load_mission(path)
         self.field = ms.load_field(path)              # 競技フィールドの角（緯度・経度）
+        self.order = ms.load_order(path)              # fixed（書いた順）/ auto（最短になる順番を自動で）
         if not self.steps:
             raise SystemExit(f'{path} に route がありません')
         self.get_logger().info(f'ミッション {os.path.basename(path)}: ' +
@@ -66,6 +67,7 @@ class MissionNode(Node):
         self.labels = []          # ウェイポイントごとの説明
         self.sent_count = 0
         self.last_remaining = None
+        self.route_acked = False
         self.converting = None
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -96,6 +98,12 @@ class MissionNode(Node):
         if self.state != 'running':
             return
         remaining = max(len(msg.poses) - 1, 0)
+        if not self.route_acked:
+            # 送ったルートを経路計画が受け取るまでは、前の（向きを決める直進の）残りが届くことがある。
+            # それを数えると「着いた」「ミッション完了」と誤るので、全部残っている知らせが来るまで待つ
+            if remaining != self.sent_count:
+                return
+            self.route_acked = True
         if remaining == self.last_remaining:
             return
         self.last_remaining = remaining
@@ -186,6 +194,15 @@ class MissionNode(Node):
         x, y, _ = self.pose
         came_from = (x, y)
         waypoints, labels, segments = [], [], []
+        # 緯度・経度を直した点を、ステップごとに分ける
+        per_step, k = [], 0
+        for s in self.steps:
+            n = 1 if s.kind in ('latlon', 'goal') else 2
+            per_step.append(xy[k:k + n])
+            k += n
+        if self.order == 'auto':
+            per_step = self.choose_order(per_step, came_from)
+        xy = [p for pts in per_step for p in pts]
         k = 0
         for s in self.steps:
             if s.kind in ('latlon', 'goal'):
@@ -202,7 +219,12 @@ class MissionNode(Node):
             else:
                 a, b = xy[k], xy[k + 1]
                 k += 2
-                pre, post, gap = ms.crossing_points(a, b, came_from, self.before, self.after)
+                side_from = came_from
+                if s.side != 0:                          # 自動で決めた向きから横切る
+                    gap0 = math.hypot(b[0] - a[0], b[1] - a[1])
+                    nx, ny = -(b[1] - a[1]) / gap0, (b[0] - a[0]) / gap0
+                    side_from = ((a[0] + b[0]) / 2 + s.side * nx * 10.0, (a[1] + b[1]) / 2 + s.side * ny * 10.0)
+                pre, post, gap = ms.crossing_points(a, b, side_from, self.before, self.after)
                 if gap < self.min_gap:
                     self.get_logger().warn(f'{s.name}: マーカーの間が {gap:.2f} m しかありません（通れないかも）')
                 waypoints += [pre, post]
@@ -217,6 +239,42 @@ class MissionNode(Node):
         self.publish_markers(segments, waypoints, xy)
         self.set_status(f'{labels[0]} へ向かいます（ウェイポイント {len(waypoints)} 個）')
 
+    def choose_order(self, per_step, start):
+        """回る順番と横切る向きを決め直す（ゴールは最後のまま）。self.steps も並べ替える。"""
+        goal_i = [i for i, s in enumerate(self.steps) if s.kind == 'goal']
+        movable = [i for i, s in enumerate(self.steps) if s.kind != 'goal']
+        items = [('point', per_step[i][0]) if self.steps[i].kind == 'latlon'
+                 else ('checkpoint', per_step[i][0], per_step[i][1]) for i in movable]
+        goal = per_step[goal_i[-1]][0] if goal_i else None
+        order, sides, total = ms.plan_order(start, items, self.before, self.after, goal)
+        written = self.route_length(per_step, start)
+        new_steps, new_pts = [], []
+        for k, side in zip(order, sides):
+            st = self.steps[movable[k]]
+            st.side = side
+            new_steps.append(st)
+            new_pts.append(per_step[movable[k]])
+        for i in goal_i:
+            new_steps.append(self.steps[i])
+            new_pts.append(per_step[i])
+        self.steps = new_steps
+        self.get_logger().info(f'回る順番を決めました: {" → ".join(s.name for s in self.steps)}'
+                               f'（直線で約 {total:.0f} m。書いた順だと約 {written:.0f} m）')
+        return new_pts
+
+    def route_length(self, per_step, start):
+        """書いた順に回ったときの直線距離（比べる用）。"""
+        pos, total = start, 0.0
+        for s, pts in zip(self.steps, per_step):
+            if s.kind == 'checkpoint':
+                pre, post, _ = ms.crossing_points(pts[0], pts[1], pos, self.before, self.after)
+                total += math.hypot(pre[0] - pos[0], pre[1] - pos[1]) + math.hypot(post[0] - pre[0], post[1] - pre[1])
+                pos = post
+            else:
+                total += math.hypot(pts[0][0] - pos[0], pts[0][1] - pos[1])
+                pos = pts[0]
+        return total
+
     # --- 出力 ---
     def send(self, points, labels):
         path = Path()
@@ -230,6 +288,7 @@ class MissionNode(Node):
             path.poses.append(ps)
         self.labels = labels
         self.sent_count = len(points)
+        self.route_acked = False
         self.wp_pub.publish(path)
 
     def set_status(self, text, throttle=None):

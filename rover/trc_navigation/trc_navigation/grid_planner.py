@@ -48,6 +48,9 @@ class ObstacleGrid:
         self.seen = np.zeros((self.n, self.n), dtype=np.uint8)      # 地面が見えた回数（上限 255）
         self.watched = np.zeros((self.n, self.n), dtype=np.uint8)   # 目の前で見張った回数
         self.blocked = np.zeros((self.n, self.n), dtype=bool)       # はまった・傾きすぎた場所
+        # 高さの地図（elevation_map）から求めた、急すぎて通れないマスと、坂の通りにくさ（なければ None）
+        self.terrain_lethal = None
+        self.terrain_extra = None
 
     def to_cell(self, x, y):
         return (np.floor((np.asarray(x) - self.origin) / self.p.resolution).astype(np.int64),
@@ -113,7 +116,10 @@ class ObstacleGrid:
                         self.blocked[ii, jj] = True
 
     def occupied(self) -> np.ndarray:
-        return (self.hits >= self.p.hits_to_occupy) | self.blocked | self.hazard()
+        occ = (self.hits >= self.p.hits_to_occupy) | self.blocked | self.hazard()
+        if self.terrain_lethal is not None:
+            occ |= self.terrain_lethal
+        return occ
 
     def special_points(self, x: float, y: float, radius: float) -> np.ndarray:
         """(x, y) のまわり radius [m] 以内の「通らない」「穴」のマスの中心（map 座標）。DWA にも教えるため。"""
@@ -123,6 +129,8 @@ class ObstacleGrid:
         b0, b1 = max(j0 - r, 0), min(j0 + r + 1, self.n)
         sub = self.blocked[a0:a1, b0:b1] | ((self.watched[a0:a1, b0:b1] >= self.p.watch_needed)
                                             & (self.seen[a0:a1, b0:b1] == 0))
+        if self.terrain_lethal is not None:
+            sub = sub | self.terrain_lethal[a0:a1, b0:b1]
         ii, jj = np.nonzero(sub)
         if len(ii) == 0:
             return np.empty((0, 2))
@@ -146,19 +154,19 @@ def _dilate(mask: np.ndarray, radius_cells: int) -> np.ndarray:
     return out
 
 
-def plan_path_robust(grid: ObstacleGrid, start, goal, min_inflate: float):
+def plan_path_robust(grid: ObstacleGrid, start, goal, min_inflate: float, margin: float = None):
     """plan_path で見つからなければ、太らせる幅を min_inflate まで減らして探し直す。
 
     目標が障害物に近すぎる（太らせた範囲の中）ときは、目標のまわり 2 m 以内で空いている所を代わりにする。
     戻り値: (道筋 or None, 実際に向かう目標)
     """
     for inflate in (grid.p.inflate, min_inflate):
-        path = plan_path(grid, start, goal, inflate)
+        path = plan_path(grid, start, goal, inflate, margin)
         if path is not None:
             return path, tuple(goal)
     alt = nearest_free(grid, goal, min_inflate, radius=2.0)
     if alt is not None:
-        path = plan_path(grid, start, alt, min_inflate)
+        path = plan_path(grid, start, alt, min_inflate, margin)
         if path is not None:
             return path, alt
     return None, tuple(goal)
@@ -186,7 +194,7 @@ def nearest_free(grid: ObstacleGrid, goal, inflate: float, radius: float):
     return grid.to_xy(best[1], best[2])
 
 
-def plan_path(grid: ObstacleGrid, start, goal, inflate: float = None):
+def plan_path(grid: ObstacleGrid, start, goal, inflate: float = None, margin: float = None):
     """start から goal までの道筋（map 座標の (N, 2)）。見つからなければ None。
 
     スタートが太らせた障害物の中にあるとき（障害物のすぐそば）は、そこから出る所までは通れるとみなす。
@@ -195,7 +203,7 @@ def plan_path(grid: ObstacleGrid, start, goal, inflate: float = None):
     r = p.resolution
     inflate = p.inflate if inflate is None else inflate
     (si, sj), (gi, gj) = grid.to_cell(*start), grid.to_cell(*goal)
-    m = int(math.ceil(p.search_margin / r))
+    m = int(math.ceil((p.search_margin if margin is None else margin) / r))
     i0, i1 = max(min(si, gi) - m, 0), min(max(si, gi) + m + 1, grid.n)
     j0, j1 = max(min(sj, gj) - m, 0), min(max(sj, gj) + m + 1, grid.n)
     if not (i0 <= si < i1 and j0 <= sj < j1 and i0 <= gi < i1 and j0 <= gj < j1):
@@ -205,6 +213,8 @@ def plan_path(grid: ObstacleGrid, start, goal, inflate: float = None):
     hard = _dilate(occ, int(math.ceil(inflate / r)))
     near = _dilate(occ, int(math.ceil((inflate + p.soft) / r)))
     extra = np.where(near & ~hard, p.soft_cost, 0.0)
+    if grid.terrain_extra is not None:                   # 坂の通りにくさ（高さの地図から）
+        extra = extra + grid.terrain_extra[i0:i1, j0:j1]
     si, sj, gi, gj = si - i0, sj - j0, gi - i0, gj - j0
     if hard[gi, gj]:
         return None

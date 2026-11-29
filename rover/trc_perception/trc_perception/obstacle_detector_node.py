@@ -11,6 +11,7 @@
                                                       （一度 true になったら stop_distance + release_margin まで空くと false）
   /obstacles/corridor        visualization_msgs/Marker 前方の帯（緑：空いている／赤：止まるべき）
   /terrain/tilt              geometry_msgs/Vector3Stamped 車体の傾き [度]（x = roll 左が上で正、y = pitch 機首下げで正）
+  /terrain/points            sensor_msgs/PointCloud2  地形の点（地面＋急な斜面。岩などの物は除く）。高さの地図を作るのに使う
   /lidar/degenerate          std_msgs/Bool            点群に手がかり（地面以外の物）がほとんどない
                                                       （LiDAR オドメトリが前後・左右の動きを読めない。odom_to_twist が使う）
 
@@ -92,6 +93,7 @@ class ObstacleDetector(Node):
         self.marker_pub = self.create_publisher(Marker, '/obstacles/corridor', 5)
         self.tilt_pub = self.create_publisher(Vector3Stamped, '/terrain/tilt', 10)
         self.degenerate_pub = self.create_publisher(Bool, '/lidar/degenerate', 10)
+        self.terrain_pub = self.create_publisher(PointCloud2, '/terrain/points', 5)
         self.create_subscription(PointCloud2, 'pointcloud', self.on_cloud, 5)
         if self.level_with_imu:
             self.create_subscription(Imu, 'imu', self.on_imu, 50)
@@ -180,6 +182,7 @@ class ObstacleDetector(Node):
         self.obs_pub.publish(pc2.create_cloud_xyz32(header, obstacles.astype(np.float32)))
         if self.publish_ground:
             self.ground_pub.publish(pc2.create_cloud_xyz32(header, pts[ground_mask].astype(np.float32)))
+        self.terrain_pub.publish(pc2.create_cloud_xyz32(header, pts[ground_mask | steep_mask].astype(np.float32)))
         self.dist_pub.publish(Float32(data=dist if math.isfinite(dist) else self.corridor_length))
         self.stop_pub.publish(Bool(data=bool(stop)))
         self.marker_pub.publish(self.corridor_marker(header, stop))
