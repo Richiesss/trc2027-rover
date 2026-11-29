@@ -200,6 +200,9 @@ def make_layout(name: str, seed: int = 0) -> np.ndarray:
         return np.empty((0, 3))
     if name == 'trc':
         return _trc_objects(rng)
+    if name == 'random':                                # 乱数のコース（seed がコースの番号）
+        from trc_localization import fake_course
+        return fake_course.random_course(seed)['objects']
     if name in ('gap', 'narrow'):
         half = 1.0 if name == 'gap' else 0.5
         return np.vstack([_wall(rng, 7.0, -6.0, 7.0, -half), _wall(rng, 7.0, half, 7.0, 6.0)])
