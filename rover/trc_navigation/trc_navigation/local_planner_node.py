@@ -147,14 +147,18 @@ class LocalPlanner(Node):
             size=self.grid.p.size, resolution=self.grid.p.resolution,
             max_grade=dp('max_grade', ed.max_grade), slope_weight=dp('slope_weight', ed.slope_weight),
             unknown_cost=dp('unknown_cost', ed.unknown_cost)))
-        self.elev_range = dp('elevation_range', 10.0)
+        # 高さの地図に使う地形の点の距離。遠くの坂を早めに見つけ、まわり道を減らすため 20 m まで使う。
+        # elevation_near より遠い点は傾きの誤差で高さがずれやすいので、(elevation_near / 距離)^2 の重みで軽く書き、
+        # ローバーの高さ合わせ（align）には elevation_near までの点だけを使う
+        self.elev_range = dp('elevation_range', 20.0)
+        self.elev_near = dp('elevation_near', 10.0)
         self.wide_margin = dp('wide_search_margin', 40.0)  # 近くに道がないときに探す範囲 [m]
         self.wide_goal = None
         # 広い範囲の道筋は重い（Jetson で 1 秒以上）ので、毎秒は引き直さず wide_replan_period 秒おきにする。
         # 粗い地図（wide_coarse × wide_coarse マスを 1 マス）で探す。途中がふさがったら、すぐ引き直す
         self.wide_replan_period = dp('wide_replan_period', 5.0)
         self.wide_coarse = int(dp('wide_coarse', 2))
-        self.last_wide_plan = 0.0    # これより遠い地形の点は使わない（傾きの誤差が大きくなる）
+        self.last_wide_plan = 0.0
         self.path = None
         self.path_goal = None
         self.path_failed = False
@@ -303,10 +307,14 @@ class LocalPlanner(Node):
         pts = np.asarray(pc2.read_points_numpy(msg, field_names=('x', 'y', 'z'), skip_nans=True), dtype=float)
         if len(pts) == 0:
             return
-        pts = pts[np.hypot(pts[:, 0], pts[:, 1]) <= self.elev_range]
+        r = np.hypot(pts[:, 0], pts[:, 1])
+        use = r <= self.elev_range
+        pts, r = pts[use], r[use]
         xy = self.base_to_map(pts[:, :2], pose)
-        self.elev.align(xy, pts[:, 2])
-        self.elev.add(xy, pts[:, 2])
+        near = r <= self.elev_near
+        self.elev.align(xy[near], pts[near, 2])
+        weight = np.minimum(1.0, (self.elev_near / np.maximum(r, 1e-3)) ** 2)
+        self.elev.add(xy, pts[:, 2], weight)
 
     def update_terrain(self):
         """高さの地図から、通れないマスと坂の通りにくさを経路計画の地図に渡す。"""

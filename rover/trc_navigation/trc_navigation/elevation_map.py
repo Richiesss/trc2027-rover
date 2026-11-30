@@ -31,6 +31,8 @@ class ElevationParams:
     max_grade: float = 0.30       # これより急な坂は通れない（0.30 ≈ 16.7°）
     slope_weight: float = 4.0     # 坂の通りにくさの重み
     unknown_cost: float = 0.3     # 見えていないマスの通りにくさ
+    sure_weight: float = 0.5      # この重み以上の点（近くで見た点）が入ったマスだけ「通れない」にできる
+    unsure_steep_cost: float = 6.0  # 遠くからしか見ていない急なマスの通りにくさ（通れないにはしない）
 
 
 class ElevationMap:
@@ -40,6 +42,7 @@ class ElevationMap:
         self.origin = -p.size / 2.0
         self.height = np.zeros((self.n, self.n), dtype=np.float32)
         self.count = np.zeros((self.n, self.n), dtype=np.float32)
+        self.best = np.zeros((self.n, self.n), dtype=np.float32)   # マスに入った点の重みのいちばん大きい値
         self.robot_z = 0.0
         self._trav = None                       # 通りやすさの計算結果（高さが変わったら作り直す）
 
@@ -67,24 +70,35 @@ class ElevationMap:
             self.robot_z = float(np.median(self.height[i[known], j[known]] - z[known]))
         return self.robot_z, int(known.sum())
 
-    def add(self, xy_map: np.ndarray, z_local: np.ndarray):
-        """1 回分の地面の点（map 座標の x, y と、ローバーの地面からの高さ）を書き足す。"""
+    def add(self, xy_map: np.ndarray, z_local: np.ndarray, weight=None):
+        """1 回分の地面の点（map 座標の x, y と、ローバーの地面からの高さ）を書き足す。
+
+        weight: 点ごとの重み（0〜1、省略時は 1）。遠くの点は傾きの誤差で高さがずれやすいので軽くし、
+        近づいてから見た点で上書きされやすくする。
+        """
         if len(xy_map) == 0:
             return
         i, j, ok = self._cells(xy_map)
-        i, j, z = i[ok], j[ok], z_local[ok] + self.robot_z
+        wt = np.ones(len(xy_map)) if weight is None else np.asarray(weight, dtype=float)
+        i, j, z, wt = i[ok], j[ok], z_local[ok] + self.robot_z, wt[ok]
         # このスキャンでのマスごとの平均
         key = i * self.n + j
         uk, inv = np.unique(key, return_inverse=True)
         s = np.zeros(len(uk))
         c = np.zeros(len(uk))
-        np.add.at(s, inv, z)
-        np.add.at(c, inv, 1.0)
+        n_pts = np.zeros(len(uk))
+        np.add.at(s, inv, z * wt)
+        np.add.at(c, inv, wt)
+        np.add.at(n_pts, inv, 1.0)
         ci, cj = uk // self.n, uk % self.n
-        scan = s / c
+        scan = s / np.maximum(c, 1e-9)
+        sw = c / n_pts                          # このスキャンでのマスの重み（点の重みの平均）
         w = np.minimum(self.count[ci, cj], self.p.max_count)
-        self.height[ci, cj] = (self.height[ci, cj] * w + scan) / (w + 1.0)
-        self.count[ci, cj] = w + 1.0
+        self.height[ci, cj] = (self.height[ci, cj] * w + scan * sw) / (w + sw)
+        self.count[ci, cj] = w + sw
+        top = np.zeros(len(uk))
+        np.maximum.at(top, inv, wt)
+        self.best[ci, cj] = np.maximum(self.best[ci, cj], top)
         self._trav = None
 
     def known(self) -> np.ndarray:
@@ -117,8 +131,13 @@ class ElevationMap:
         if self._trav is None:
             g = self.grade()
             ok = self.known()
-            lethal = ok & (g > self.p.max_grade)
+            steep = ok & (g > self.p.max_grade)
+            # 遠くからしか見ていないマスは高さの誤差が大きいので、急でも「通れない」にはせず、とても通りにくいとする。
+            # 近づいて見えたら通れないに変わる（遠くの坂を早めに避けつつ、誤差で道がふさがらないように）
+            sure = self.best >= self.p.sure_weight
+            lethal = steep & sure
             extra = np.where(ok, self.p.slope_weight * np.minimum(g / self.p.max_grade, 1.0) ** 2,
                              self.p.unknown_cost)
+            extra = np.where(steep & ~sure, self.p.unsure_steep_cost, extra)
             self._trav = (lethal, extra.astype(np.float32))
         return self._trav
