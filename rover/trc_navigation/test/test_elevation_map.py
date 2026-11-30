@@ -59,3 +59,33 @@ def test_planner_uses_gentle_slope():
     assert path is not None
     on_slope = path[(path[:, 0] > 10.5) & (path[:, 0] < 15.5)]
     assert len(on_slope) and on_slope[:, 1].min() > 6.0 - 0.3     # 急な斜面ではなく、ゆるい坂の帯を通る
+
+
+def test_near_points_override_light_far_points():
+    # 遠くから軽い重みで見た高さ（ずれ 0.3 m）は、近くで見た正しい高さですぐ上書きされる
+    m = em.ElevationMap(em.ElevationParams(size=10.0, resolution=0.25))
+    xy = np.array([[1.0, 1.0]])
+    for _ in range(5):
+        m.add(xy, np.array([0.3]), np.array([0.25]))
+    for _ in range(3):
+        m.add(xy, np.array([0.0]))
+    i, j = m.to_cell(1.0, 1.0)
+    assert abs(m.height[i, j]) < 0.1
+    # 重みなしの点は、これまでどおり 1 回 1 として数える
+    m2 = em.ElevationMap(em.ElevationParams(size=10.0, resolution=0.25))
+    m2.add(xy, np.array([0.2]))
+    assert m2.count[i, j] == 1.0 and abs(m2.height[i, j] - 0.2) < 1e-6
+
+
+def test_far_only_steep_is_costly_not_lethal():
+    # 遠くからだけ見た急な坂は、通れないにはせずとても通りにくくする。近くで見たら通れないになる
+    rng = np.random.default_rng(1)
+    xy, z, _ = ramp_points(rng=rng)
+    m = em.ElevationMap(em.ElevationParams(size=60.0, resolution=0.25))
+    m.add(xy, z, np.full(len(z), 0.25))
+    i, j = m.to_cell(13.0, 0.0)
+    lethal, extra = m.traversability()
+    assert not lethal[i, j] and extra[i, j] >= m.p.unsure_steep_cost
+    m.add(xy, z)
+    lethal, _ = m.traversability()
+    assert lethal[i, j]

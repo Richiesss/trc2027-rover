@@ -103,7 +103,7 @@ class LocalPlanner(Node):
         )
         self.goal_tolerance = dp('goal_tolerance', 0.5)
         self.stuck_yaw_rate = dp('stuck_yaw_rate', 0.4)
-        self.data_timeout = dp('data_timeout', 0.5)
+        self.data_timeout = dp('data_timeout', 1.0)      # 0.5 秒だと、道筋の計算が重いときに一瞬止まった（trc-dev）
         # その場で回り始めたら、前が stop_distance + release_margin まで空き、それが resume_cycles 回続くまで回る
         # （safety_stop / obstacle_detector の解除の余裕と合わせる。合わないと「進む／止まる」を繰り返す）
         self.release_margin = dp('release_margin', 0.3)
@@ -147,9 +147,18 @@ class LocalPlanner(Node):
             size=self.grid.p.size, resolution=self.grid.p.resolution,
             max_grade=dp('max_grade', ed.max_grade), slope_weight=dp('slope_weight', ed.slope_weight),
             unknown_cost=dp('unknown_cost', ed.unknown_cost)))
-        self.elev_range = dp('elevation_range', 10.0)
+        # 高さの地図に使う地形の点の距離。遠くの坂を早めに見つけ、まわり道を減らすため 20 m まで使う。
+        # elevation_near より遠い点は傾きの誤差で高さがずれやすいので、(elevation_near / 距離)^2 の重みで軽く書き、
+        # ローバーの高さ合わせ（align）には elevation_near までの点だけを使う
+        self.elev_range = dp('elevation_range', 20.0)
+        self.elev_near = dp('elevation_near', 10.0)
         self.wide_margin = dp('wide_search_margin', 40.0)  # 近くに道がないときに探す範囲 [m]
-        self.wide_goal = None    # これより遠い地形の点は使わない（傾きの誤差が大きくなる）
+        self.wide_goal = None
+        # 広い範囲の道筋は重い（Jetson で 1 秒以上）ので、毎秒は引き直さず wide_replan_period 秒おきにする。
+        # 粗い地図（wide_coarse × wide_coarse マスを 1 マス）で探す。途中がふさがったら、すぐ引き直す
+        self.wide_replan_period = dp('wide_replan_period', 5.0)
+        self.wide_coarse = int(dp('wide_coarse', 2))
+        self.last_wide_plan = 0.0
         self.path = None
         self.path_goal = None
         self.path_failed = False
@@ -298,10 +307,14 @@ class LocalPlanner(Node):
         pts = np.asarray(pc2.read_points_numpy(msg, field_names=('x', 'y', 'z'), skip_nans=True), dtype=float)
         if len(pts) == 0:
             return
-        pts = pts[np.hypot(pts[:, 0], pts[:, 1]) <= self.elev_range]
+        r = np.hypot(pts[:, 0], pts[:, 1])
+        use = r <= self.elev_range
+        pts, r = pts[use], r[use]
         xy = self.base_to_map(pts[:, :2], pose)
-        self.elev.align(xy, pts[:, 2])
-        self.elev.add(xy, pts[:, 2])
+        near = r <= self.elev_near
+        self.elev.align(xy[near], pts[near, 2])
+        weight = np.minimum(1.0, (self.elev_near / np.maximum(r, 1e-3)) ** 2)
+        self.elev.add(xy, pts[:, 2], weight)
 
     def update_terrain(self):
         """高さの地図から、通れないマスと坂の通りにくさを経路計画の地図に渡す。"""
@@ -602,6 +615,21 @@ class LocalPlanner(Node):
             if took > 1.0:
                 self.get_logger().info(f'道筋の計算に {took:.1f} 秒かかりました', throttle_duration_sec=30.0)
 
+    def path_blocked(self, path, x, y, ahead: float = 10.0) -> bool:
+        """いまの位置から ahead [m] 先までの道筋の上に、ふさがったマス（太らせる前）があるか。"""
+        d = np.hypot(path[:, 0] - x, path[:, 1] - y)
+        k = int(d.argmin())
+        seg = np.hypot(np.diff(path[k:, 0]), np.diff(path[k:, 1]))
+        n = int(np.searchsorted(np.concatenate([[0.0], np.cumsum(seg)]), ahead)) + 1
+        pts = path[k:k + n]
+        occ = self.grid.occupied()
+        r = int(math.ceil(self.p.robot_radius / self.grid.p.resolution))
+        for px, py in pts:
+            i, j = self.grid.to_cell(px, py)
+            if occ[max(i - r, 0):i + r + 1, max(j - r, 0):j + r + 1].any():
+                return True
+        return False
+
     def _replan_once(self):
         self.update_terrain()
         if self.pose is None or not self.waypoints:
@@ -611,12 +639,22 @@ class LocalPlanner(Node):
         x, y = self.pose[0], self.pose[1]
         goal = self.waypoints[0]
         wide = self.wide_goal == goal
-        path, path_goal = gp.plan_path_robust(self.grid, (x, y), goal, min_inflate=self.p.robot_radius,
-                                              margin=self.wide_margin if wide else None)
+        now = time.monotonic()
+        if wide and self.path is not None and self.path_for == goal \
+                and now - self.last_wide_plan < self.wide_replan_period and not self.path_blocked(self.path, x, y):
+            self.publish_map()                       # 前の広い範囲の道筋をそのまま使う
+            return
+        if wide:
+            path, path_goal = gp.plan_path_robust(self.grid, (x, y), goal, min_inflate=self.p.robot_radius,
+                                                  margin=self.wide_margin, coarse=self.wide_coarse)
+            self.last_wide_plan = now
+        else:
+            path, path_goal = gp.plan_path_robust(self.grid, (x, y), goal, min_inflate=self.p.robot_radius)
         if path is None and not wide:
             # まわり 15 m の中に道がない（急な斜面を大きく回り込む必要がある）ときは、フィールド全体で探す
             path, path_goal = gp.plan_path_robust(self.grid, (x, y), goal, min_inflate=self.p.robot_radius,
-                                                  margin=self.wide_margin)
+                                                  margin=self.wide_margin, coarse=self.wide_coarse)
+            self.last_wide_plan = now
             if path is not None:
                 self.wide_goal = goal
                 self.get_logger().info(f'近くに道がないので、広い範囲で道を探しました（目標 ({goal[0]:.1f}, {goal[1]:.1f})）')

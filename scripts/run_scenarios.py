@@ -32,6 +32,7 @@ from pathlib import Path
 import numpy as np
 
 ROBOT_RADIUS = 0.45
+PASSABLE_HEIGHT = 0.15             # これより低い物（小石・低い岩）は乗り越えるとみなす。障害物検出の height_threshold と同じ
 ROVER_CONTACT = 1.0                 # ほかのローバーと中心どうしがこれより近ければ接触（どちらも半径約 0.5 m）
 
 
@@ -122,6 +123,7 @@ SCENARIOS = [
              course='checkpoints', timeout=300.0),
 ]
 HALF_LENGTH = 0.6                   # 機体の長さ 1.2 m（規定の上限）の半分
+HALF_WIDTH = 0.4                    # 機体の幅 0.8 m の半分（この距離より近い低い物は、車体の下を通った）
 
 NODE_PATTERN = ('ekf_node|navsat_transform_node|kiss_icp_node|robot_state_publisher|foxglove_bridge|'
                 'trc_(localization|logging|gnss|perception|navigation)/lib|ros2 launch trc_bringup')
@@ -227,8 +229,8 @@ class Monitor:
 
     def on_objects(self, msg):
         from sensor_msgs_py import point_cloud2 as pc2
-        pts = pc2.read_points_numpy(msg, field_names=('x', 'y'))
-        self.objects = np.asarray(pts, dtype=float).reshape(-1, 2)
+        pts = pc2.read_points_numpy(msg, field_names=('x', 'y', 'z'))   # z は地面からの高さ
+        self.objects = np.asarray(pts, dtype=float).reshape(-1, 3)
 
     def on_rover(self, msg):
         self.rover_min = min(self.rover_min, msg.data)
@@ -303,9 +305,15 @@ class Monitor:
         elif 'その場で回って' in msg.msg:
             self.stuck += 1
 
-    def clearance(self):
-        # 物体だけの点（/fake/obstacles）があればそれを使う（砂丘の地面を障害物と数えないように）
+    def clearance(self, low: bool = False):
+        """通り道と物体のいちばん近い距離。low=True なら、乗り越えられる低い物（PASSABLE_HEIGHT 未満）だけ。"""
+        # 物体だけの点（/fake/obstacles。z は地面からの高さ）があればそれを使う（砂丘の地面を障害物と数えないように）
         w = self.objects if self.objects is not None else self.world
+        if w is not None and self.objects is not None and len(w):
+            # 低い物は、障害物検出も地面として扱う（乗り越える）。ぶつかったかは、高い所の点だけで見る
+            w = w[w[:, 2] < PASSABLE_HEIGHT] if low else w[w[:, 2] >= PASSABLE_HEIGHT]
+        elif low:
+            return float('inf')
         if w is None or not self.truth:
             return float('nan')
         if len(w) == 0:
@@ -369,6 +377,9 @@ def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float):
     with open(log_dir / f'truth_{sc.name}.csv', 'w') as f:          # 本当の通り道（map 座標）
         f.write('x,y\n' + ''.join(f'{x:.3f},{y:.3f}\n' for x, y in mon.truth))
     clear = mon.clearance()
+    low = mon.clearance(low=True)
+    notes = f'高さ {PASSABLE_HEIGHT * 100:.0f} cm 未満の低い物の上を通った（最接近 {low:.2f} m）' \
+        if math.isfinite(low) and low < HALF_WIDTH else ''
     pe = np.array(mon.pos_err) if mon.pos_err else np.array([float('nan')])
     ye = max(mon.yaw_err) if mon.yaw_err else float('nan')
     done_time = mon.mission_done if sc.course else mon.done_time
@@ -381,7 +392,8 @@ def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float):
     if sc.course:
         from trc_localization import fake_world as fw
         from trc_navigation import mission as ms
-        spec = fw.COURSES[sc.course]
+        from trc_localization import fake_course
+        spec = fake_course.get_course(sc.course)
         results = []
         for step in spec['route']:
             if 'checkpoint' in step:
@@ -427,6 +439,7 @@ def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float):
         'checkpoints': crossed,
         'score': score,
         'clearance_m': round(clear, 2),
+        'notes': notes,
         'pos_err_mean_m': round(float(np.nanmean(pe)), 3),
         'pos_err_max_m': round(float(np.nanmax(pe)), 3),
         'yaw_err_max_deg': round(ye, 1),
@@ -437,19 +450,48 @@ def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float):
     }
 
 
+def parse_seeds(text: str):
+    """'10' → 1〜10、'3-7' → 3〜7、'1,4,9' → 1・4・9。"""
+    text = text.strip()
+    if text.isdigit():
+        return list(range(1, int(text) + 1))
+    out = []
+    for part in text.split(','):
+        part = part.strip()
+        if '-' in part:
+            a, b = part.split('-', 1)
+            out += list(range(int(a), int(b) + 1))
+        elif part:
+            out.append(int(part))
+    return out
+
+
+def random_scenario(seed: int) -> Scenario:
+    """乱数のコース seed を回すシナリオ。地形・物体・スタートの向き・ほかのローバーはコースが決める。"""
+    from trc_localization import fake_course
+    c = fake_course.random_course(seed)
+    return Scenario(f'random_{seed}', ' / '.join(c['info']),
+                    {'layout': 'random', 'course_seed': str(seed), 'slip': '0.15',
+                     'heading_deg': f'{c["heading_deg"]:.1f}'},
+                    course=f'random:{seed}', timeout=1800.0, max_pos_err=1.0)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--only', default='', help='カンマ区切りのシナリオ名')
     ap.add_argument('--list', action='store_true', help='シナリオの一覧を出して終わる')
     ap.add_argument('--timeout-scale', type=float, default=1.0, help='時間切れまでの秒数の倍率（遅い機体用）')
     ap.add_argument('--log-dir', default=os.path.expanduser('~/trc2027/logs'))
+    ap.add_argument('--random', default='',
+                    help='乱数のコース（fake_course.py）を回す。"10"（1〜10 番）、"3-7"、"1,4,9" のように番号を書く。'
+                         '--only と一緒に使うと両方回す')
     a = ap.parse_args()
 
     if a.list:
         for sc in SCENARIOS:
             print(f'{sc.name:16s} {sc.desc}')
         return 0
-    chosen = SCENARIOS
+    chosen = [] if a.random else SCENARIOS
     if a.only:
         names = [n.strip() for n in a.only.split(',') if n.strip()]
         unknown = set(names) - {s.name for s in SCENARIOS}
@@ -457,6 +499,8 @@ def main():
             print(f'知らないシナリオ: {", ".join(sorted(unknown))}（--list で一覧）', file=sys.stderr)
             return 2
         chosen = [s for s in SCENARIOS if s.name in names]
+    if a.random:
+        chosen = chosen + [random_scenario(n) for n in parse_seeds(a.random)]
 
     warn_other_users()
     import rclpy
@@ -477,7 +521,8 @@ def main():
                   + (f'  他ローバー 最短 {r["rover_min_m"]} m' if r['rover_min_m'] != '' else '')
                   + (f'  通過 {r["checkpoints"]}' if r['checkpoints'] else '')
                   + (f'\n      採点の目安：{r["score"]}' if r['score'] else '')
-                  + (f'  （{r["problems"]}）' if r['problems'] else ''), flush=True)
+                  + (f'  （{r["problems"]}）' if r['problems'] else '')
+                  + (f'  ［参考：{r["notes"]}］' if r['notes'] else ''), flush=True)
     except KeyboardInterrupt:
         print('中断しました', file=sys.stderr)
     finally:

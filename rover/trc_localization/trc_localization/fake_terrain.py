@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-TERRAINS = ('flat', 'dunes', 'hill', 'steep', 'pit', 'trc')
+TERRAINS = ('flat', 'dunes', 'hill', 'steep', 'pit', 'trc', 'random')   # random は features を渡す（fake_course）
 
 # 地形の特徴（map 座標）。(中心 x, 中心 y, 高さ, 前後の広がり σx, 左右の広がり σy)。高さが負ならくぼみ
 FEATURES = {
@@ -53,12 +53,12 @@ def ripple(e, n, amplitude: float = 0.08, wavelength: float = 4.0):
 class Terrain:
     """地面の高さ h(e, n)（world 座標）。heading0 はスタートの向き（map 座標と world の換算に使う）。"""
 
-    def __init__(self, kind: str = 'flat', heading0: float = 0.0):
+    def __init__(self, kind: str = 'flat', heading0: float = 0.0, features=None):
         if kind not in TERRAINS:
             raise ValueError(f'terrain は {TERRAINS} のどれか: {kind}')
         self.kind = kind
         self.heading0 = heading0
-        self.features = FEATURES[kind]
+        self.features = list(features) if features is not None else FEATURES.get(kind, [])
 
     @property
     def flat(self) -> bool:

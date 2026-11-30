@@ -104,3 +104,33 @@ def test_blocked_area_is_avoided():
     d = np.hypot(path[:, 0] - 5.0, path[:, 1])
     assert d.min() > 1.0 + g.p.inflate - 0.3
     assert len(g.special_points(5.0, 0.0, 2.0)) > 10
+
+
+def test_coarse_path_goes_around_wall_and_is_faster():
+    import time
+    g = gp.ObstacleGrid(gp.GridParams(size=60.0))
+    # 長い壁（y = 0、x = -15〜15）の向こうへ
+    xs = np.arange(-15.0, 15.0, 0.1)
+    for _ in range(3):
+        g.add(np.c_[xs, np.zeros_like(xs)])
+    t0 = time.perf_counter()
+    fine = gp.plan_path(g, (0.0, -5.0), (0.0, 5.0), margin=20.0)
+    t1 = time.perf_counter()
+    coarse = gp.plan_path(g, (0.0, -5.0), (0.0, 5.0), margin=20.0, coarse=2)
+    t2 = time.perf_counter()
+    assert fine is not None and coarse is not None
+    for path in (fine, coarse):
+        assert np.abs(path[:, 0]).max() > 15.0            # 壁の端を回り込んでいる
+        occ_d = np.min(np.hypot(path[:, None, 0] - xs[None, :], path[:, None, 1]))
+        assert occ_d > 0.45                               # 壁にはぶつからない
+    assert (t2 - t1) < (t1 - t0)                          # 粗い地図のほうが速い
+
+
+def test_coarse_falls_back_to_fine_for_narrow_gap():
+    g = gp.ObstacleGrid(gp.GridParams(size=40.0))
+    # 壁に 2.0 m のすき間（太らせたあとの通り道は約 0.6 m。粗い地図ではふさがることがある）
+    xs = np.r_[np.arange(-15.0, -1.0, 0.05), np.arange(1.0, 15.0, 0.05)]
+    for _ in range(3):
+        g.add(np.c_[xs, np.zeros_like(xs)])
+    path = gp.plan_path(g, (0.0, -4.0), (0.0, 4.0), margin=6.0, coarse=2)
+    assert path is not None and np.abs(path[:, 0]).max() < 1.0      # すき間を通る

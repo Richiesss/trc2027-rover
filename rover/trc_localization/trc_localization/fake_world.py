@@ -77,7 +77,7 @@ def make_rock(x: float, y: float, size: float = 0.8, height: float = 0.5, seed: 
 # 試験用の配置。座標はスタート地点が原点、x がスタート時の前方、y が左（map 座標と同じ）。
 # 置く前に、この範囲にある元の仮想フィールドの物体は取り除く（配置どうしが混ざらないように）。
 LAYOUT_ZONE = ((1.0, 17.0), (-8.0, 8.0))
-LAYOUTS = ('default', 'gap', 'narrow', 'dead_end', 'clutter', 'checkpoints', 'open', 'trc')
+LAYOUTS = ('default', 'gap', 'narrow', 'dead_end', 'clutter', 'checkpoints', 'open', 'trc', 'random')   # random は fake_course
 
 
 def _wall(rng, x0, y0, x1, y1, height=0.6, thickness=0.3, density=300):
@@ -200,6 +200,9 @@ def make_layout(name: str, seed: int = 0) -> np.ndarray:
         return np.empty((0, 3))
     if name == 'trc':
         return _trc_objects(rng)
+    if name == 'random':                                # 乱数のコース（seed がコースの番号）
+        from trc_localization import fake_course
+        return fake_course.random_course(seed)['objects']
     if name in ('gap', 'narrow'):
         half = 1.0 if name == 'gap' else 0.5
         return np.vstack([_wall(rng, 7.0, -6.0, 7.0, -half), _wall(rng, 7.0, half, 7.0, 6.0)])
