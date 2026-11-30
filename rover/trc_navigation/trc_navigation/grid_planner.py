@@ -154,19 +154,19 @@ def _dilate(mask: np.ndarray, radius_cells: int) -> np.ndarray:
     return out
 
 
-def plan_path_robust(grid: ObstacleGrid, start, goal, min_inflate: float, margin: float = None):
+def plan_path_robust(grid: ObstacleGrid, start, goal, min_inflate: float, margin: float = None, coarse: int = 1):
     """plan_path で見つからなければ、太らせる幅を min_inflate まで減らして探し直す。
 
     目標が障害物に近すぎる（太らせた範囲の中）ときは、目標のまわり 2 m 以内で空いている所を代わりにする。
     戻り値: (道筋 or None, 実際に向かう目標)
     """
     for inflate in (grid.p.inflate, min_inflate):
-        path = plan_path(grid, start, goal, inflate, margin)
+        path = plan_path(grid, start, goal, inflate, margin, coarse)
         if path is not None:
             return path, tuple(goal)
     alt = nearest_free(grid, goal, min_inflate, radius=2.0)
     if alt is not None:
-        path = plan_path(grid, start, alt, min_inflate, margin)
+        path = plan_path(grid, start, alt, min_inflate, margin, coarse)
         if path is not None:
             return path, alt
     return None, tuple(goal)
@@ -194,10 +194,12 @@ def nearest_free(grid: ObstacleGrid, goal, inflate: float, radius: float):
     return grid.to_xy(best[1], best[2])
 
 
-def plan_path(grid: ObstacleGrid, start, goal, inflate: float = None, margin: float = None):
+def plan_path(grid: ObstacleGrid, start, goal, inflate: float = None, margin: float = None, coarse: int = 1):
     """start から goal までの道筋（map 座標の (N, 2)）。見つからなければ None。
 
     スタートが太らせた障害物の中にあるとき（障害物のすぐそば）は、そこから出る所までは通れるとみなす。
+    coarse=2 なら、coarse × coarse マスを 1 マスにまとめた粗い地図で探す（広い範囲を探すときに軽くする。
+    1 マスでもふさがっていれば、まとめたマスはふさがり。通りにくさは平均）。
     """
     p = grid.p
     r = p.resolution
@@ -224,6 +226,46 @@ def plan_path(grid: ObstacleGrid, start, goal, inflate: float = None, margin: fl
         blob[max(si - 4, 0):si + 5, max(sj - 4, 0):sj + 5] = True
         hard = hard & ~(blob & ~occ)
 
+    if coarse > 1:
+        k = coarse
+        W0, H0 = hard.shape
+        Wc, Hc = -(-W0 // k), -(-H0 // k)
+        pad_h = np.zeros((Wc * k, Hc * k), dtype=bool)
+        pad_h[:W0, :H0] = hard
+        pad_e = np.zeros((Wc * k, Hc * k))
+        pad_e[:W0, :H0] = extra
+        hard_c = pad_h.reshape(Wc, k, Hc, k).any(axis=(1, 3))
+        extra_c = pad_e.reshape(Wc, k, Hc, k).mean(axis=(1, 3))
+        sc, gc = (si // k, sj // k), (gi // k, gj // k)
+        hard_c[sc] = False                               # スタートと目標のマスは、元の地図で空いていれば通す
+        hard_c[gc] = False
+        cells = _astar(hard_c, extra_c, sc, gc)
+        if cells is None:
+            # 粗い地図では細い通り道（スロープの降り口など）がふさがって見えることがある（random_3 で、
+            # 台地から降りる道が見つからず、急な斜面へまっすぐ向かった）。元の細かい地図で探し直す
+            return plan_path(grid, start, goal, inflate, margin, coarse=1)
+        ci = np.array([c[0] for c in cells]) * k + (k - 1) / 2.0
+        cj = np.array([c[1] for c in cells]) * k + (k - 1) / 2.0
+        xs, ys = grid.to_xy(ci + i0, cj + j0)
+        path = np.c_[xs, ys]
+        path[0] = start
+        path[-1] = goal
+        return path
+
+    cells = _astar(hard, extra, (si, sj), (gi, gj))
+    if cells is None:
+        return None
+    xs, ys = grid.to_xy(np.array([c[0] for c in cells]) + i0, np.array([c[1] for c in cells]) + j0)
+    path = np.c_[xs, ys]
+    path[0] = start
+    path[-1] = goal
+    return path
+
+
+def _astar(hard: np.ndarray, extra: np.ndarray, start, goal):
+    """8 近傍の A*。マスの並び [(i, j), ...]（スタート → 目標）か None。"""
+    si, sj = start
+    gi, gj = goal
     W, H = hard.shape
     INF = float('inf')
     cost = np.full((W, H), INF)
@@ -255,11 +297,7 @@ def plan_path(grid: ObstacleGrid, start, goal, inflate: float = None, margin: fl
         pi, pj = parent[cells[-1]]
         cells.append((int(pi), int(pj)))
     cells.reverse()
-    xs, ys = grid.to_xy(np.array([c[0] for c in cells]) + i0, np.array([c[1] for c in cells]) + j0)
-    path = np.c_[xs, ys]
-    path[0] = start
-    path[-1] = goal
-    return path
+    return cells
 
 
 def lookahead_point(path: np.ndarray, position, distance: float):

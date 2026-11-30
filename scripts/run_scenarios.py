@@ -229,8 +229,8 @@ class Monitor:
 
     def on_objects(self, msg):
         from sensor_msgs_py import point_cloud2 as pc2
-        pts = pc2.read_points_numpy(msg, field_names=('x', 'y'))
-        self.objects = np.asarray(pts, dtype=float).reshape(-1, 2)
+        pts = pc2.read_points_numpy(msg, field_names=('x', 'y', 'z'))   # z は地面からの高さ
+        self.objects = np.asarray(pts, dtype=float).reshape(-1, 3)
 
     def on_rover(self, msg):
         self.rover_min = min(self.rover_min, msg.data)
