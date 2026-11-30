@@ -108,6 +108,10 @@ class LocalPlanner(Node):
         # （safety_stop / obstacle_detector の解除の余裕と合わせる。合わないと「進む／止まる」を繰り返す）
         self.release_margin = dp('release_margin', 0.3)
         self.resume_cycles = int(self.declare_parameter('resume_cycles', 3).value)
+        # その場で回っても spin_timeout 秒抜け道が見つからなければ、少し下がって反対向きに回り直す
+        # （random_3 で、台地のスロープの下の隅で 12 分回り続けた）
+        self.spin_timeout = dp('spin_timeout', 25.0)
+        self.spin_since = None
         self.lookahead = dp('lookahead', 2.0)
         self.map_range = dp('map_range', 12.0)   # 地図に書くのはこの距離までの点（遠いほど向きのずれが効く）
         self.pose_buf = deque(maxlen=300)         # (時刻, x, y, yaw)：点群を測った時刻の位置を求めるため
@@ -512,6 +516,7 @@ class LocalPlanner(Node):
             else:
                 self.stuck_dir = 1.0 if target[1] >= 0.0 else -1.0   # 目指す点のある側へ回る
                 self.clear_count = 0
+                self.spin_since = now_s
                 now = self.get_clock().now()
                 if self.stuck_log_time is None or (now - self.stuck_log_time).nanoseconds > 5e9:
                     self.get_logger().info('前に進めないので、その場で回って抜け道を探します')
@@ -523,8 +528,24 @@ class LocalPlanner(Node):
             self.clear_count = self.clear_count + 1 if clear else 0
             if self.clear_count >= self.resume_cycles:
                 self.stuck_dir = 0.0
+                self.spin_since = None
                 self.get_logger().info('抜け道が見つかりました', throttle_duration_sec=5.0)
                 cmd.linear.x, cmd.angular.z = plan.v, plan.w
+            elif self.spin_since is not None and now_s - self.spin_since > self.spin_timeout:
+                # 回り続けても抜け道がない：後ろが空いていれば下がり、反対向きに回り直す
+                behind = obs_all[(obs_all[:, 0] < -0.2) & (obs_all[:, 0] > -1.6) & (np.abs(obs_all[:, 1]) < 0.6)] \
+                    if len(obs_all) else obs_all
+                backup = len(behind) == 0
+                self.get_logger().warn(f'{self.spin_timeout:.0f} 秒回っても抜け道がないので、'
+                                       + ('少し下がって、' if backup else '') + '反対向きに回り直します')
+                self.stuck_dir = -self.stuck_dir
+                self.spin_since = now_s
+                if backup:
+                    self.recovery = {'until': now_s + self.backup_time}
+                    self.progress.clear()
+                    self.publish_trajectory(np.zeros((0, 3)))
+                    return
+                cmd.angular.z = self.stuck_dir * self.stuck_yaw_rate
             else:
                 cmd.angular.z = self.stuck_dir * self.stuck_yaw_rate
         self.cmd_pub.publish(cmd)
@@ -665,6 +686,11 @@ class LocalPlanner(Node):
             self.get_logger().info(f'目標 ({goal[0]:.1f}, {goal[1]:.1f}) は障害物に近いので、'
                                    f'({path_goal[0]:.1f}, {path_goal[1]:.1f}) を目指します',
                                    throttle_duration_sec=10.0)
+        if path is None and self.grid.blocked.any():
+            # はまった・傾きすぎた所を「通らない」にしたせいで、道がなくなったのかもしれない（唯一のスロープの上で
+            # 傾きすぎると、下りる道がふさがった：random_3）。通らないにした所を消して、次の計算で探し直す
+            self.grid.blocked[:] = False
+            self.get_logger().warn('道筋が見つからないので、はまった所として通らないにした場所を消して探し直します')
         if path is None:
             if not self.path_failed:
                 self.get_logger().warn('地図の上で目標までの道筋が見つかりません。目標へまっすぐ向かいます')

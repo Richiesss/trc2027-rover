@@ -69,9 +69,19 @@ class MissionNode(Node):
         # マーカーを探すとき
         self.max_marker_gap = float(self.declare_parameter('max_marker_gap', 8.0).value)   # 組のマーカーの間の上限 [m]
         self.search_spacing = float(self.declare_parameter('search_spacing', 6.0).value)   # おおよその領域を回る間隔 [m]
-        self.coverage_spacing = float(self.declare_parameter('coverage_spacing', 12.0).value)  # フィールド全体を往復する間隔
+        # フィールド全体を往復する間隔。カメラ（画角 70°・10 m まで）は前しか見えないので、横 5 m より離れたマーカーは
+        # 横を通り過ぎても写らない（search_4 で、ゴールの 5 m 横を通って見逃した）。往復の線の間を 9 m にする
+        self.coverage_spacing = float(self.declare_parameter('coverage_spacing', 9.0).value)
+        # 探す地点に point_timeout 秒着けなければ（台地の上など行けない所）、飛ばして次へ
+        self.point_timeout = float(self.declare_parameter('search_point_timeout', 90.0).value)
+        self.search_pts = []
+        self.point_since = None
         self.search_margin = float(self.declare_parameter('search_margin', 2.0).value)     # フィールドの端から離す [m]
         self.search_timeout = float(self.declare_parameter('search_timeout', 300.0).value)  # 1 つを探す時間の上限 [s]
+        # ゴールは最後なので、競技の残り時間（time_limit からスタート後の時間と time_margin を引いたもの）まで探してよい
+        self.time_limit = float(self.declare_parameter('time_limit', 1800.0).value)
+        self.time_margin = float(self.declare_parameter('time_margin', 60.0).value)
+        self.mission_start = None
         self.marker_map = mm.MarkerMap(mm.MarkerMapParams(
             min_count=int(self.declare_parameter('marker_min_count', 3).value)))
 
@@ -146,6 +156,7 @@ class MissionNode(Node):
         done = self.sent_count - remaining
         if 0 < done <= len(self.labels):
             self.set_status(f'{self.labels[done - 1]} に着きました（{done}/{self.sent_count}）')
+        self.point_since = self.now_s()
         if remaining == 0 and done == self.sent_count:
             self.leg_finished()                      # 区間の終わり：次の区間へ（なければミッション完了）
 
@@ -155,8 +166,10 @@ class MissionNode(Node):
             e = self.search_entry
             if self.resolve(e):
                 self.next_leg()                      # 見つけたら、すぐ横切りに行く（残りの探す地点は回らない）
-            elif self.now_s() - self.search_started > self.search_timeout:
-                self.give_up(e, f'{self.search_timeout:.0f} 秒探しました')
+            elif self.now_s() - self.search_started > self.search_limit(e):
+                self.give_up(e, f'{self.now_s() - self.search_started:.0f} 秒探しました')
+            elif self.point_since is not None and self.now_s() - self.point_since > self.point_timeout:
+                self.skip_search_point()
             return
         if self.state == 'wait_pose' and self.pose is not None:
             x, y, yaw = self.pose
@@ -279,6 +292,7 @@ class MissionNode(Node):
                 self.get_logger().info(f'{s.name}: マーカー ID {"・".join(map(str, s.ids))} の位置は分からないので、'
                                        f'{where}をカメラで探します')
         self.state = 'running'
+        self.mission_start = self.now_s()
         self.next_leg()
 
     @staticmethod
@@ -368,8 +382,12 @@ class MissionNode(Node):
             pts = mm.search_pattern(e['pts'][0], s.radius, (x, y), spacing=self.search_spacing, inside=self.allowed)
             where = f'おおよその領域（半径 {s.radius:.0f} m）'
         else:
-            pts = mm.coverage_pattern(self.field_bounds(), (x, y), spacing=self.coverage_spacing, inside=self.allowed)
-            where = 'フィールド全体'
+            # 2 回目以降は、往復の線を半分ずらして回る（前の回で見えなかった所を通る）
+            (x0, x1), (y0, y1) = self.field_bounds()
+            shift = (e.get('passes', 0) % 2) * self.coverage_spacing / 2.0
+            pts = mm.coverage_pattern(((x0, x1), (y0 + shift, y1)), (x, y), spacing=self.coverage_spacing,
+                                      inside=self.allowed)
+            where = 'フィールド全体' + (f'（{e.get("passes", 0) + 1} 回目）' if e.get('passes') else '')
         if not pts:
             self.give_up(e, '探す地点が作れません')
             return
@@ -378,10 +396,34 @@ class MissionNode(Node):
         self.search_started = self.now_s()
         self.last_remaining = None
         labels = [f'{s.name} を探す地点（{i + 1}/{len(pts)}）' for i in range(len(pts))]
+        self.search_pts = list(pts)
+        self.point_since = self.now_s()
         self.send(pts, labels)
         self.publish_markers(self.segments, pts)
         self.set_status(f'{s.name} のマーカー（ID {"・".join(map(str, s.ids))}）を{where}で探します'
                         f'（{len(pts)} 地点）')
+
+    def skip_search_point(self):
+        """いま向かっている探す地点に着けないので、飛ばして残りを送り直す。"""
+        done = self.sent_count - (self.last_remaining if self.last_remaining is not None else self.sent_count)
+        rest = self.search_pts[done + 1:]
+        labels = self.labels[done + 1:]
+        self.get_logger().warn(f'{self.labels[done] if done < len(self.labels) else "探す地点"} に '
+                               f'{self.point_timeout:.0f} 秒着けないので、飛ばします')
+        if not rest:
+            self.leg_finished()
+            return
+        self.search_pts = rest
+        self.last_remaining = None
+        self.point_since = self.now_s()
+        self.send(rest, labels)
+
+    def search_limit(self, e) -> float:
+        """このステップを探してよい秒数。最後のゴールは、競技の残り時間いっぱいまで探す。"""
+        if e['step'].kind == 'goal' and len(self.entries) == 1 and self.mission_start is not None:
+            left = self.time_limit - self.time_margin - (self.search_started - self.mission_start)
+            return max(self.search_timeout, left)
+        return self.search_timeout
 
     def give_up(self, e, why):
         """探しても見つからなかった。ゴールでおおよその領域があれば、その中心へ向かう（10 m 以内なら点が入る）。"""
@@ -398,10 +440,16 @@ class MissionNode(Node):
 
     def leg_finished(self):
         if self.leg == 'search' and self.search_entry is not None:
-            if self.resolve(self.search_entry):
+            e = self.search_entry
+            if self.resolve(e):
                 self.next_leg()
+            elif not e['pts'] and self.now_s() - self.search_started < self.search_limit(e) - 30.0:
+                e['passes'] = e.get('passes', 0) + 1     # 時間が残っていれば、もう一度回る
+                elapsed = self.now_s() - self.search_started
+                self.start_search(e)
+                self.search_started -= elapsed            # 探した時間は通しで数える
             else:
-                self.give_up(self.search_entry, '探す地点をすべて回りました')
+                self.give_up(e, '探す地点をすべて回りました')
             return
         self.next_leg()
 
