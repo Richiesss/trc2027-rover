@@ -25,10 +25,22 @@ DEFAULT_LAT0, DEFAULT_LON0 = 35.5400, 134.2300      # fake_sensors_node の既�
 
 
 def write_sim_mission(out_dir: str, heading_deg: float = 90.0, lat0: float = DEFAULT_LAT0,
-                      lon0: float = DEFAULT_LON0, course: str = 'checkpoints') -> str:
+                      lon0: float = DEFAULT_LON0, course: str = 'checkpoints', search: bool = False,
+                      goal_area: bool = False, area_offset: float = 3.0, area_radius: float = 8.0) -> str:
+    """search=True：本番と同じく、対応表には CP1 の 1 組だけを入れ、ほかのチェックポイントは
+    「おおよその領域」（本当の中点から area_offset m 以内にずらした中心・半径 area_radius m）、
+    ゴールはマーカーの ID だけ（goal_area=True なら、おおよその領域も）を書く。マーカーはカメラで探す。
+    """
+    import numpy as np
     from trc_localization import fake_course
     from trc_localization import fake_world as fw
     spec = fake_course.get_course(course)
+    rng = np.random.default_rng(sum(map(ord, course)) if not course.startswith('random:')
+                                else 500 + int(course.split(':')[1]))      # 同じコースなら同じ領域
+
+    def offset(p, r):
+        a, d = rng.uniform(0, 2 * math.pi), r * math.sqrt(rng.uniform(0, 1))
+        return p[0] + d * math.cos(a), p[1] + d * math.sin(a)
     if 'heading_deg' in spec:                          # 乱数のコースは、スタートの向きもコースが決める
         heading_deg = spec['heading_deg']
     os.makedirs(out_dir, exist_ok=True)
@@ -36,16 +48,22 @@ def write_sim_mission(out_dir: str, heading_deg: float = 90.0, lat0: float = DEF
     csv_path = os.path.join(out_dir, 'markers.csv')
     with open(csv_path, 'w', encoding='utf-8') as f:
         f.write('id, 緯度, 経度\n')
+        known = {11, 12} if search and 11 in spec['markers'] else set(spec['markers'])   # 本番は CP1 の 1 組だけ
         for mid, (x, y) in sorted(spec['markers'].items()):
+            if mid not in known:
+                continue
             lat, lon = fw.map_to_latlon(x, y, lat0, lon0, h0)
             f.write(f'{mid}, {lat:.8f}, {lon:.8f}\n')
     lines = ['# シミュレーター用（scripts/make_sim_mission.py で作成）',
              f'# コース：{course}、スタートの向き：東から {heading_deg:.0f}°、基準点 {lat0}, {lon0}']
     for line in spec.get('info', []):
         lines.append(f'# {line}')
-    if course != 'checkpoints':
-        lines += ['# 注意：本番で座標が配られるのは CP1 の 1 組だけ。ほかのマーカーとゴールは、',
-                  '#       探索・画像からの推定で求める想定（まだ作っていない）ので、本当の位置を入れている']
+    if search:
+        lines += ['# 本番と同じく、座標が分かるのは CP1 の 1 組だけ。ほかのチェックポイントはおおよその領域の中を、',
+                  '# ゴールはマーカーの ID だけを手がかりに、カメラで探す']
+    elif course != 'checkpoints':
+        lines += ['# 注意：本番で座標が配られるのは CP1 の 1 組だけ。ほかのマーカーとゴールは本当の位置を入れている',
+                  '#       （探す場合は make_sim_mission.py --search）']
     lines += ['markers_csv: markers.csv']
     if spec.get('order'):
         lines.append(f'order: {spec["order"]}')
@@ -54,9 +72,23 @@ def write_sim_mission(out_dir: str, heading_deg: float = 90.0, lat0: float = DEF
         if 'checkpoint' in step:
             a, b = step['checkpoint']
             lines.append(f'  - checkpoint: [{a}, {b}]')
+            if a not in known:
+                pa, pb = spec['markers'][a], spec['markers'][b]
+                c = offset(((pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2), area_offset)
+                lat, lon = fw.map_to_latlon(*c, lat0, lon0, h0)
+                lines.append(f'    area: [{lat:.8f}, {lon:.8f}]')
+                lines.append(f'    radius: {area_radius:.0f}')
         elif 'goal_map' in step:
-            lat, lon = fw.map_to_latlon(*step['goal_map'], lat0, lon0, h0)
-            lines.append(f'  - goal: [{lat:.8f}, {lon:.8f}]')
+            if search:
+                lines.append(f'  - goal: {{id: {fake_course.GOAL_ID}}}')
+                if goal_area:
+                    c = offset(step['goal_map'], 2 * area_offset)
+                    lat, lon = fw.map_to_latlon(*c, lat0, lon0, h0)
+                    lines[-1] = (f'  - goal: {{id: {fake_course.GOAL_ID}, area: [{lat:.8f}, {lon:.8f}], '
+                                 f'radius: {2 * area_radius:.0f}}}')
+            else:
+                lat, lon = fw.map_to_latlon(*step['goal_map'], lat0, lon0, h0)
+                lines.append(f'  - goal: [{lat:.8f}, {lon:.8f}]')
             lines.append('    standoff: 1.2')
         else:
             lat, lon = fw.map_to_latlon(*step['latlon_map'], lat0, lon0, h0)
@@ -82,8 +114,12 @@ def main():
     ap.add_argument('--lon0', type=float, default=DEFAULT_LON0)
     ap.add_argument('--course', default='checkpoints',
                     help='checkpoints（小さな試験コース）/ trc（鳥取ローバーチャレンジ想定）/ trc_full（＋俯瞰撮影地点）/ trc_auto（同じ寄り道を経由地点なしで）/ trc_shuffled（順番ばらばら → 自動で並べ替え）/ random:N（乱数のコース N。スタートの向きもコースが決めるので --heading-deg は使わない）')
+    ap.add_argument('--search', action='store_true',
+                    help='本番と同じく、CP1 以外のマーカーとゴールの位置を書かず、カメラで探す')
+    ap.add_argument('--goal-area', action='store_true', help='--search のとき、ゴールにおおよその領域も書く')
     a = ap.parse_args()
-    path = write_sim_mission(os.path.expanduser(a.out_dir), a.heading_deg, a.lat0, a.lon0, a.course)
+    path = write_sim_mission(os.path.expanduser(a.out_dir), a.heading_deg, a.lat0, a.lon0, a.course,
+                             search=a.search, goal_area=a.goal_area)
     print(f'作りました: {path}')
     print(open(path, encoding='utf-8').read())
     return 0

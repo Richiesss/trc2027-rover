@@ -24,6 +24,14 @@ TRC2027 自律ミッションのルール（競技説明編 1.2）に合わせ�
       - [35.5366, 134.2110]
       - [35.5366, 134.2103]
 
+位置が分からないマーカーは、カメラ（/aruco/detections）で探す:
+
+      - checkpoint: [21, 22]          # 対応表にない ID：おおよその領域の中を探し、2 本とも見つけたら横切る
+        area: [35.53702, 134.21071]   # おおよその領域の中心
+        radius: 8                     # 半径 [m]
+      - goal: {id: 90}                # ゴールのマーカーの ID（{image: goal.jpg} なら画像に写った ID を読む）
+                                      # area・radius があればそこを、なければフィールド全体を探す
+
 チェックポイントは「手前の点」と「奥の点」の 2 つのウェイポイントにする。
 線分の中点を垂直に横切る向きで、手前はひとつ前の地点の側、奥は機体全体が跨ぎ切れる距離だけ先。
 """
@@ -79,6 +87,9 @@ class Step:
     ids: Tuple = field(default_factory=tuple)
     standoff: float = 0.0           # goal のとき、マーカーの何 m 手前で止まるか
     side: int = 0                   # checkpoint のとき、どちら側から横切るか（0 = ひとつ前の地点の側）
+    search: bool = False            # 位置が分からず、カメラで探す（ids のマーカーを見つけて位置を求める）
+    area: Optional[LatLon] = None   # 探すときの、おおよその領域の中心（なければフィールド全体を探す）
+    radius: float = 0.0             # おおよその領域の半径 [m]
 
 
 def _latlon(v, where) -> LatLon:
@@ -94,12 +105,33 @@ def load_mission(path: str) -> List[Step]:
     with open(path, encoding='utf-8') as f:
         doc = yaml.safe_load(f) or {}
     markers = {}
+    base_dir = os.path.dirname(os.path.abspath(path))
     if doc.get('markers_csv'):
         csv_path = doc['markers_csv']
         if not os.path.isabs(csv_path):
-            csv_path = os.path.join(os.path.dirname(os.path.abspath(path)), csv_path)
+            csv_path = os.path.join(base_dir, csv_path)
         markers = load_markers(csv_path)
-    return parse_route(doc.get('route') or [], markers)
+    return parse_route(doc.get('route') or [], markers, base_dir)
+
+
+def goal_id_from_image(path: str) -> int:
+    """ゴール付近の画像（運営が配る）に写っているマーカーの ID を読む。1 つだけ写っていなければエラー。"""
+    import cv2
+    from trc_perception.aruco_math import ids_in_image
+    img = cv2.imread(path)
+    if img is None:
+        raise ValueError(f'ゴールの画像を読めません: {path}')
+    ids = ids_in_image(img)
+    if len(ids) != 1:
+        raise ValueError(f'ゴールの画像に写っているマーカーが 1 つではありません（{ids}）。goal: {{id: ...}} で書いてください')
+    return ids[0]
+
+
+def _area(item, where):
+    """おおよその領域（area: [緯度, 経度]、radius: m）。なければ (None, 0)。"""
+    if 'area' not in item:
+        return None, 0.0
+    return _latlon(item['area'], where + ' の area'), float(item.get('radius', 8.0))
 
 
 def load_order(path: str) -> str:
@@ -140,15 +172,29 @@ def inside_polygon(x, y, poly) -> 'np.ndarray':
     return inside
 
 
-def parse_route(route, markers: Dict[int, LatLon]) -> List[Step]:
+def parse_route(route, markers: Dict[int, LatLon], base_dir: str = '.') -> List[Step]:
     steps = []
     for i, item in enumerate(route, 1):
         where = f'route の {i} 番目'
         if not isinstance(item, dict):
             raise ValueError(f'{where}: checkpoint・latlon・goal のどれかを書いてください')
         if 'goal' in item:
-            steps.append(Step('goal', str(item.get('name', 'ゴール')), point=_latlon(item['goal'], where),
-                              standoff=float(item.get('standoff', 1.0))))
+            g = item['goal']
+            name = str(item.get('name', 'ゴール'))
+            standoff = float(item.get('standoff', 1.0))
+            if isinstance(g, dict):
+                # 位置が分からないゴール：マーカーの ID（または ID が写った画像）だけ分かっている。カメラで探す
+                if 'id' in g:
+                    gid = int(g['id'])
+                elif 'image' in g:
+                    img = g['image'] if os.path.isabs(g['image']) else os.path.join(base_dir, g['image'])
+                    gid = goal_id_from_image(img)
+                else:
+                    raise ValueError(f'{where}: goal は [緯度, 経度] か {{id: マーカーの ID}} か {{image: 画像}}')
+                area, radius = _area(g, where)
+                steps.append(Step('goal', name, ids=(gid,), standoff=standoff, search=True, area=area, radius=radius))
+            else:
+                steps.append(Step('goal', name, point=_latlon(g, where), standoff=standoff))
         elif 'latlon' in item:
             steps.append(Step('latlon', str(item.get('name', f'地点{i}')), point=_latlon(item['latlon'], where)))
         elif 'checkpoint' in item:
@@ -157,10 +203,16 @@ def parse_route(route, markers: Dict[int, LatLon]) -> List[Step]:
                     and all(float(v).is_integer() for v in cp):
                 ids = tuple(int(v) for v in cp)
                 missing = [m for m in ids if m not in markers]
-                if missing:
-                    raise ValueError(f'{where}: 対応表に ID {missing} がありません')
-                a, b = markers[ids[0]], markers[ids[1]]
                 name = str(item.get('name', f'CP（ID{ids[0]}–ID{ids[1]}）'))
+                if missing:
+                    # 対応表にない：おおよその領域（area）が書いてあれば、そこでカメラで探す
+                    area, radius = _area(item, where)
+                    if area is None:
+                        raise ValueError(f'{where}: 対応表に ID {missing} がありません'
+                                         f'（探すなら area: [緯度, 経度] と radius を書いてください）')
+                    steps.append(Step('checkpoint', name, ids=ids, search=True, area=area, radius=radius))
+                    continue
+                a, b = markers[ids[0]], markers[ids[1]]
             elif isinstance(cp, dict) and 'a' in cp and 'b' in cp:
                 ids = ()
                 a, b = _latlon(cp['a'], where + ' の a'), _latlon(cp['b'], where + ' の b')

@@ -62,8 +62,10 @@ from trc_localization import fake_course
 from trc_localization import fake_gnss
 from trc_localization import fake_rovers as fr
 from trc_localization import fake_terrain as ft
+from trc_localization import fake_vehicle as fv
 from trc_localization import fake_world
 from trc_localization import heading_math as hm
+from trc_perception import aruco_math as am
 
 
 def parse_events(text: str, default_kind: str = None):
@@ -265,7 +267,50 @@ class FakeSensors(Node):
             self.get_logger().info('/cmd_vel の速度指令で動きます')
         elif self.drive_mode != 'script':
             raise ValueError(f'drive_mode は script か cmd_vel: {self.drive_mode}')
+        # 車体の動き（fake_vehicle.py）：skid = 加減速の遅れ・車輪の最高速度・スキッドステアの回りにくさ / ideal = 指令どおり
+        vd = fv.VehicleParams()
+        self.vehicle = fv.Vehicle(fv.VehicleParams(
+            model=self.declare_parameter('vehicle', vd.model).value,
+            turn_ratio=float(self.declare_parameter('turn_ratio', vd.turn_ratio, any_number).value),
+            tau=float(self.declare_parameter('motor_tau', vd.tau, any_number).value),
+            max_accel=float(self.declare_parameter('max_accel', vd.max_accel, any_number).value),
+            max_wheel_speed=float(self.declare_parameter('max_wheel_speed', vd.max_wheel_speed, any_number).value)))
+        # カメラの ArUco マーカー検出の代わり（本当の位置から、画角・距離・さえぎる物で写るものを選ぶ）
+        self.aruco = bool(self.declare_parameter('aruco', True).value)
+        cd = am.CameraParams()
+        self.camera = am.CameraParams(
+            hfov_deg=float(self.declare_parameter('camera_hfov_deg', cd.hfov_deg, any_number).value),
+            max_range=float(self.declare_parameter('camera_max_range', cd.max_range, any_number).value),
+            miss_rate=float(self.declare_parameter('camera_miss_rate', cd.miss_rate, any_number).value))
+        self.aruco_markers = fake_course.aruco_markers(self.layout, self.course) if self.aruco else {}
+        self.aruco_rng = np.random.default_rng(11)
+        self.aruco_blockers = np.empty((0, 2))
+        if self.aruco_markers:
+            self.aruco_pub = self.create_publisher(PointCloud2, '/aruco/detections', 10)
+            if self.publish_cloud and len(self.world):
+                w = self.world
+                tall = (w[:, 2] - self.terrain.height(w[:, 0], w[:, 1])) > 0.3
+                mx, my = self.enu_to_map(w[tall, 0], w[tall, 1])
+                self.aruco_blockers = np.c_[mx, my][::3]
+            self.get_logger().info(f'カメラ（代わり）: マーカー {len(self.aruco_markers)} 本、画角 {self.camera.hfov_deg:.0f}°、'
+                                   f'{self.camera.max_range:.0f} m まで')
         self.create_timer(self.dt, self.step)
+
+    def publish_aruco(self, stamp):
+        """写っているマーカーを /aruco/detections（base_link 基準、フィールド x, y, z, id）に出す。"""
+        x, y = self.enu_to_map(self.e, self.n)
+        found = am.fake_detections((x, y, self.yaw - self.heading0), self.aruco_markers, self.camera,
+                                   self.aruco_rng, self.aruco_blockers)
+        fields = [PointField(name=n, offset=4 * i, datatype=PointField.FLOAT32, count=1)
+                  for i, n in enumerate(('x', 'y', 'z', 'id'))]
+        data = np.array([(bx, by, bz, mid) for mid, bx, by, bz in found], dtype=np.float32).reshape(-1, 4)
+        msg = PointCloud2()
+        msg.header.stamp, msg.header.frame_id = stamp, 'base_link'
+        msg.height, msg.width = 1, len(data)
+        msg.fields, msg.is_bigendian, msg.point_step = fields, False, 16
+        msg.row_step, msg.is_dense = 16 * len(data), True
+        msg.data = data.tobytes()
+        self.aruco_pub.publish(msg)
 
     def on_cmd(self, msg: Twist):
         self.cmd = (msg.linear.x, msg.angular.z)
@@ -286,6 +331,7 @@ class FakeSensors(Node):
         dt = min(max(dt, 0.0), 0.1)
         self.last_time = clock_now
         v, w = self.velocity(clock_now)
+        v, w = self.vehicle.step(v, w, dt)
         if self.dead:
             v, w = 0.0, 0.0
             self.event_pub.publish(String(data=self.dead))
@@ -379,6 +425,9 @@ class FakeSensors(Node):
                     self.get_logger().info(f'GNSS を {self.gnss_jump[1]:.1f} m 跳ばしました（RTK Fix のふり）')
                 self.publish_gnss(msg, fixed=True)
             self.truth_pub.publish(self.navsat(now, 0.0, 'base_link'))
+
+        if self.aruco_markers and self.tick % 10 == 5:   # 5 Hz：カメラのマーカー検出
+            self.publish_aruco(now)
 
         if self.tick % 25 == 0:                      # 2 Hz：本当の道筋（map 座標）
             x, y = self.enu_to_map(self.e, self.n)

@@ -11,6 +11,16 @@
   3. チェックポイントは「手前の点」と「奥の点」に、地点はそのままウェイポイントにして、経路計画に渡す
   4. 進み具合を /mission/status に出す。最後のウェイポイントに着いたら「ミッション完了」
 
+位置の分からないマーカー（search）:
+  位置の分かっているステップを続けて 1 つの区間として送り、探すステップに来たら、おおよその領域を渦巻きに回る
+  （領域がなければフィールド全体を往復する）。カメラの検出（/aruco/detections）を map 座標に直してため、
+  探している ID の位置が分かったら、すぐ横切り（ゴールなら standoff 手前へ）に行く。
+  途中の区間で先に見つけていれば、探さずにそのまま向かう。見つからなければあきらめて次へ
+  （ゴールにおおよその領域があれば、その中心へ。10 m 以内なら得点になる）。
+
+入力（ほかに）:
+  /aruco/detections       sensor_msgs/PointCloud2    カメラで見つけたマーカー（base_link 基準の x, y, z と id）
+
 出力:
   /planner/set_waypoints  nav_msgs/Path              経路計画（local_planner_node）へのウェイポイント（map）
   /mission/status         std_msgs/String            いまの状態（制御履歴・画面用）
@@ -20,6 +30,9 @@
 import math
 import traceback
 import os
+from collections import deque
+
+import numpy as np
 
 import rclpy
 from geographic_msgs.msg import GeoPoint
@@ -29,10 +42,12 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from robot_localization.srv import FromLL
-from sensor_msgs.msg import Imu
+from sensor_msgs.msg import Imu, PointCloud2
+from sensor_msgs_py import point_cloud2 as pc2
 from std_msgs.msg import String
 from visualization_msgs.msg import Marker, MarkerArray
 
+from trc_navigation import marker_map as mm
 from trc_navigation import mission as ms
 
 
@@ -51,6 +66,14 @@ class MissionNode(Node):
         # 奥の点：機体の半分 + 経路計画が「着いた」とみなす距離 + 位置の誤差の分だけ線分から先
         self.after = float(self.declare_parameter('after_distance', body_length / 2.0 + 1.0).value)
         self.min_gap = float(self.declare_parameter('min_gap', 1.6).value)      # マーカー間がこれより狭いと警告
+        # マーカーを探すとき
+        self.max_marker_gap = float(self.declare_parameter('max_marker_gap', 8.0).value)   # 組のマーカーの間の上限 [m]
+        self.search_spacing = float(self.declare_parameter('search_spacing', 6.0).value)   # おおよその領域を回る間隔 [m]
+        self.coverage_spacing = float(self.declare_parameter('coverage_spacing', 12.0).value)  # フィールド全体を往復する間隔
+        self.search_margin = float(self.declare_parameter('search_margin', 2.0).value)     # フィールドの端から離す [m]
+        self.search_timeout = float(self.declare_parameter('search_timeout', 300.0).value)  # 1 つを探す時間の上限 [s]
+        self.marker_map = mm.MarkerMap(mm.MarkerMapParams(
+            min_count=int(self.declare_parameter('marker_min_count', 3).value)))
 
         if not path:
             raise SystemExit('mission_file を指定してください')
@@ -70,6 +93,14 @@ class MissionNode(Node):
         self.last_remaining = None
         self.route_acked = False
         self.converting = None
+        self.entries = []         # これから回るステップ（{'step', 'pts', 'resolved'}）
+        self.segments = []        # 横切ると決めたチェックポイント（画面用）
+        self.leg = None           # いまの区間：'travel'（決まった地点へ）/ 'search'（マーカーを探す）
+        self.search_entry = None
+        self.search_started = 0.0
+        self.field_xy = []
+        self.pose_hist = deque(maxlen=300)
+        self.wanted = {i for s in self.steps if s.search for i in s.ids}
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.wp_pub = self.create_publisher(Path, '/planner/set_waypoints', latched)
@@ -79,6 +110,7 @@ class MissionNode(Node):
         self.create_subscription(Odometry, '/odometry/global', self.on_odom, 10)
         self.create_subscription(Imu, '/heading/imu', self.on_heading, 10)
         self.create_subscription(Path, '/planner/waypoints', self.on_remaining, 10)
+        self.create_subscription(PointCloud2, '/aruco/detections', self.on_detections, 10)
         self.from_ll = self.create_client(FromLL, 'fromLL')
         self.convert_timeout = float(self.declare_parameter('convert_timeout', 3.0).value)
         self.create_timer(0.5, self.tick)
@@ -88,6 +120,9 @@ class MissionNode(Node):
     def on_odom(self, msg):
         p = msg.pose.pose
         self.pose = (p.position.x, p.position.y, yaw_of(p.orientation))
+        t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        if not self.pose_hist or t > self.pose_hist[-1][0] + 0.05:
+            self.pose_hist.append((t, *self.pose))
 
     def on_heading(self, _msg):
         if not self.heading_ready:
@@ -112,11 +147,17 @@ class MissionNode(Node):
         if 0 < done <= len(self.labels):
             self.set_status(f'{self.labels[done - 1]} に着きました（{done}/{self.sent_count}）')
         if remaining == 0 and done == self.sent_count:
-            self.state = 'done'
-            self.set_status('ミッション完了')
+            self.leg_finished()                      # 区間の終わり：次の区間へ（なければミッション完了）
 
     # --- 状態の進め方（2 Hz）---
     def tick(self):
+        if self.state == 'running' and self.leg == 'search' and self.search_entry is not None:
+            e = self.search_entry
+            if self.resolve(e):
+                self.next_leg()                      # 見つけたら、すぐ横切りに行く（残りの探す地点は回らない）
+            elif self.now_s() - self.search_started > self.search_timeout:
+                self.give_up(e, f'{self.search_timeout:.0f} 秒探しました')
+            return
         if self.state == 'wait_pose' and self.pose is not None:
             x, y, yaw = self.pose
             if self.heading_ready:
@@ -144,7 +185,10 @@ class MissionNode(Node):
     def start_conversion(self):
         points = []
         for s in self.steps:
-            points += [s.point] if s.kind in ('latlon', 'goal') else [s.a, s.b]
+            if s.search:
+                points += [s.area] if s.area is not None else []
+            else:
+                points += [s.point] if s.kind in ('latlon', 'goal') else [s.a, s.b]
         points += self.field                              # フィールドの角も一緒に直す（最後に並べる）
         self.converting = {'points': points, 'xy': [None] * len(points), 'index': 0,
                            'started': self.get_clock().now()}
@@ -206,9 +250,10 @@ class MissionNode(Node):
                 raise
 
     def build_route(self, xy):
-        """map 座標に直した点から、経路計画に渡すウェイポイントを作る。"""
+        """map 座標に直した点から、回る順番を決め、最初の区間のウェイポイントを送る。"""
         if self.field:
             corners, xy = xy[len(xy) - len(self.field):], xy[:len(xy) - len(self.field)]
+            self.field_xy = corners
             poly = PolygonStamped()
             poly.header.frame_id = 'map'
             poly.header.stamp = self.get_clock().now().to_msg()
@@ -217,22 +262,46 @@ class MissionNode(Node):
             self.get_logger().info(f'競技フィールド（角 {len(corners)} つ）の外には出ない道筋にします: '
                                    f'{[(round(x, 1), round(y, 1)) for x, y in corners]}')
         x, y, _ = self.pose
-        came_from = (x, y)
-        waypoints, labels, segments = [], [], []
-        # 緯度・経度を直した点を、ステップごとに分ける
+        # 緯度・経度を直した点を、ステップごとに分ける（探すステップは、おおよその領域の中心だけ・なければ空）
         per_step, k = [], 0
         for s in self.steps:
-            n = 1 if s.kind in ('latlon', 'goal') else 2
-            per_step.append(xy[k:k + n])
+            n = self.point_count(s)
+            per_step.append(list(xy[k:k + n]))
             k += n
         if self.order == 'auto':
-            per_step = self.choose_order(per_step, came_from)
-        xy = [p for pts in per_step for p in pts]
-        k = 0
-        for s in self.steps:
+            per_step = self.choose_order(per_step, (x, y))
+        self.entries = [{'step': s, 'pts': pts, 'resolved': not s.search} for s, pts in zip(self.steps, per_step)]
+        for e in self.entries:
+            s = e['step']
+            if s.search:
+                where = (f'おおよその領域 ({e["pts"][0][0]:.1f}, {e["pts"][0][1]:.1f}) 半径 {s.radius:.0f} m の中'
+                         if e['pts'] else 'フィールド全体')
+                self.get_logger().info(f'{s.name}: マーカー ID {"・".join(map(str, s.ids))} の位置は分からないので、'
+                                       f'{where}をカメラで探します')
+        self.state = 'running'
+        self.next_leg()
+
+    @staticmethod
+    def point_count(s) -> int:
+        """ステップごとに fromLL で直す点の数。"""
+        if s.search:
+            return 1 if s.area is not None else 0
+        return 1 if s.kind in ('latlon', 'goal') else 2
+
+    # --- 区間ごとに進める ---
+    def next_leg(self):
+        """位置の分かっているステップを続けて 1 つの区間にして送る。位置の分からないステップに来たら探す。"""
+        x, y, _ = self.pose
+        came_from = (x, y)
+        waypoints, labels = [], []
+        while self.entries:
+            e = self.entries[0]
+            s = e['step']
+            if not e['resolved'] and not self.resolve(e):
+                break
+            self.entries.pop(0)
             if s.kind in ('latlon', 'goal'):
-                p = xy[k]
-                k += 1
+                p = e['pts'][0]
                 if s.kind == 'goal':
                     goal = p
                     p = ms.approach_point(p, came_from, s.standoff)
@@ -242,8 +311,7 @@ class MissionNode(Node):
                 labels.append(s.name)
                 came_from = p
             else:
-                a, b = xy[k], xy[k + 1]
-                k += 2
+                a, b = e['pts']
                 side_from = came_from
                 if s.side != 0:                          # 自動で決めた向きから横切る
                     gap0 = math.hypot(b[0] - a[0], b[1] - a[1])
@@ -254,23 +322,145 @@ class MissionNode(Node):
                     self.get_logger().warn(f'{s.name}: マーカーの間が {gap:.2f} m しかありません（通れないかも）')
                 waypoints += [pre, post]
                 labels += [f'{s.name} の手前', f'{s.name} の奥（通過）']
-                segments.append((s.name, a, b))
+                self.segments.append((s.name, a, b))
                 came_from = post
                 self.get_logger().info(f'{s.name}: マーカー間 {gap:.2f} m、中点 ({(a[0]+b[0])/2:.1f}, '
                                        f'{(a[1]+b[1])/2:.1f}) を横切ります')
-        self.state = 'running'
+        if waypoints:
+            self.leg = 'travel'
+            self.search_entry = None
+            self.last_remaining = None
+            self.send(waypoints, labels)
+            self.publish_markers(self.segments, waypoints)
+            self.set_status(f'{labels[0]} へ向かいます（ウェイポイント {len(waypoints)} 個）')
+            return
+        if not self.entries:
+            self.state = 'done'
+            self.set_status('ミッション完了')
+            return
+        self.start_search(self.entries[0])
+
+    def resolve(self, e) -> bool:
+        """探しているマーカーの位置が分かったら、そのステップの点を決める。"""
+        s = e['step']
+        if s.kind == 'checkpoint':
+            pa, pb = (self.marker_map.position(i) for i in s.ids)
+            if pa is None or pb is None:
+                return False
+            gap = math.hypot(pb[0] - pa[0], pb[1] - pa[1])
+            if not (self.min_gap * 0.5 <= gap <= self.max_marker_gap):
+                return False                           # 組み合わせがおかしい（見間違い）。もう少し見る
+            e['pts'] = [pa, pb]
+        else:
+            pg = self.marker_map.position(s.ids[0])
+            if pg is None:
+                return False
+            e['pts'] = [pg]
+        e['resolved'] = True
+        self.get_logger().info(f'{s.name}: マーカー ID {"・".join(map(str, s.ids))} の位置が分かりました: '
+                               + '、'.join(f'({p[0]:.1f}, {p[1]:.1f})' for p in e['pts']))
+        return True
+
+    def start_search(self, e):
+        s = e['step']
+        x, y, _ = self.pose
+        if e['pts']:
+            pts = mm.search_pattern(e['pts'][0], s.radius, (x, y), spacing=self.search_spacing, inside=self.allowed)
+            where = f'おおよその領域（半径 {s.radius:.0f} m）'
+        else:
+            pts = mm.coverage_pattern(self.field_bounds(), (x, y), spacing=self.coverage_spacing, inside=self.allowed)
+            where = 'フィールド全体'
+        if not pts:
+            self.give_up(e, '探す地点が作れません')
+            return
+        self.leg = 'search'
+        self.search_entry = e
+        self.search_started = self.now_s()
         self.last_remaining = None
-        self.send(waypoints, labels)
-        self.publish_markers(segments, waypoints, xy)
-        self.set_status(f'{labels[0]} へ向かいます（ウェイポイント {len(waypoints)} 個）')
+        labels = [f'{s.name} を探す地点（{i + 1}/{len(pts)}）' for i in range(len(pts))]
+        self.send(pts, labels)
+        self.publish_markers(self.segments, pts)
+        self.set_status(f'{s.name} のマーカー（ID {"・".join(map(str, s.ids))}）を{where}で探します'
+                        f'（{len(pts)} 地点）')
+
+    def give_up(self, e, why):
+        """探しても見つからなかった。ゴールでおおよその領域があれば、その中心へ向かう（10 m 以内なら点が入る）。"""
+        s = e['step']
+        self.entries.remove(e)
+        if s.kind == 'goal' and s.area is not None and e['pts']:
+            self.get_logger().warn(f'{s.name}: {why}。見つからないので、おおよその領域の中心へ向かいます')
+            e['resolved'] = True
+            e['step'] = ms.Step('latlon', f'{s.name}（おおよその位置）', point=s.area)
+            self.entries.insert(0, e)
+        else:
+            self.get_logger().warn(f'{s.name}: {why}。見つからないので、あきらめて次へ進みます')
+        self.next_leg()
+
+    def leg_finished(self):
+        if self.leg == 'search' and self.search_entry is not None:
+            if self.resolve(self.search_entry):
+                self.next_leg()
+            else:
+                self.give_up(self.search_entry, '探す地点をすべて回りました')
+            return
+        self.next_leg()
+
+    def allowed(self, x, y) -> bool:
+        """探す地点に使ってよいか（フィールドの内側 margin m）。"""
+        if not self.field_xy:
+            return True
+        poly = self.field_xy
+        m = self.search_margin
+        return bool(all(ms.inside_polygon(x + dx, y + dy, poly) for dx, dy in ((m, 0), (-m, 0), (0, m), (0, -m))))
+
+    def field_bounds(self):
+        if self.field_xy:
+            xs = [p[0] for p in self.field_xy]
+            ys = [p[1] for p in self.field_xy]
+            return (min(xs), max(xs)), (min(ys), max(ys))
+        x, y, _ = self.pose
+        return (x - 20.0, x + 20.0), (y - 20.0, y + 20.0)
+
+    def now_s(self) -> float:
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    # --- カメラのマーカー検出 ---
+    def on_detections(self, msg):
+        t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        pose = self.pose_at(t)
+        if pose is None:
+            return
+        px, py, yaw = pose
+        c, s = math.cos(yaw), math.sin(yaw)
+        pts = pc2.read_points_numpy(msg, field_names=('x', 'y', 'id'), skip_nans=True)
+        for bx, by, mid in np.asarray(pts, dtype=float).reshape(-1, 3):
+            mid = int(round(mid))
+            before = self.marker_map.position(mid)
+            self.marker_map.add(mid, (px + c * bx - s * by, py + s * bx + c * by), t, math.hypot(bx, by))
+            if before is None and mid in self.wanted:
+                after = self.marker_map.position(mid)
+                if after is not None:
+                    self.get_logger().info(f'マーカー ID {mid} を見つけました（位置 ({after[0]:.1f}, {after[1]:.1f})）')
+
+    def pose_at(self, t):
+        """その時刻のローバーの姿勢（/odometry/global の履歴からいちばん近いもの）。"""
+        if not self.pose_hist:
+            return None
+        best = min(self.pose_hist, key=lambda h: abs(h[0] - t))
+        if abs(best[0] - t) > 0.3:
+            return None
+        return best[1:]
 
     def choose_order(self, per_step, start):
         """回る順番と横切る向きを決め直す（ゴールは最後のまま）。self.steps も並べ替える。"""
         goal_i = [i for i, s in enumerate(self.steps) if s.kind == 'goal']
         movable = [i for i, s in enumerate(self.steps) if s.kind != 'goal']
-        items = [('point', per_step[i][0]) if self.steps[i].kind == 'latlon'
+        # 探すチェックポイントは、おおよその領域の中心を通る地点として順番を決める（領域がなければ最後に回す）
+        last = [i for i in movable if not per_step[i]]
+        movable = [i for i in movable if per_step[i]]
+        items = [('point', per_step[i][0]) if self.steps[i].kind == 'latlon' or len(per_step[i]) == 1
                  else ('checkpoint', per_step[i][0], per_step[i][1]) for i in movable]
-        goal = per_step[goal_i[-1]][0] if goal_i else None
+        goal = per_step[goal_i[-1]][0] if goal_i and per_step[goal_i[-1]] else None
         order, sides, total = ms.plan_order(start, items, self.before, self.after, goal)
         written = self.route_length(per_step, start)
         new_steps, new_pts = [], []
@@ -279,7 +469,7 @@ class MissionNode(Node):
             st.side = side
             new_steps.append(st)
             new_pts.append(per_step[movable[k]])
-        for i in goal_i:
+        for i in last + goal_i:
             new_steps.append(self.steps[i])
             new_pts.append(per_step[i])
         self.steps = new_steps
@@ -291,7 +481,9 @@ class MissionNode(Node):
         """書いた順に回ったときの直線距離（比べる用）。"""
         pos, total = start, 0.0
         for s, pts in zip(self.steps, per_step):
-            if s.kind == 'checkpoint':
+            if not pts:
+                continue
+            if s.kind == 'checkpoint' and len(pts) == 2:
                 pre, post, _ = ms.crossing_points(pts[0], pts[1], pos, self.before, self.after)
                 total += math.hypot(pre[0] - pos[0], pre[1] - pos[1]) + math.hypot(post[0] - pre[0], post[1] - pre[1])
                 pos = post
@@ -323,10 +515,13 @@ class MissionNode(Node):
             self.get_logger().info(text)
         self.status_pub.publish(String(data=text))
 
-    def publish_markers(self, segments, waypoints, xy):
+    def publish_markers(self, segments, waypoints):
         arr = MarkerArray()
         stamp = self.get_clock().now().to_msg()
         mid = 0
+        clear = Marker()
+        clear.action = Marker.DELETEALL                  # 前の区間の表示を消してから描く
+        arr.markers.append(clear)
 
         def base(kind, ns):
             nonlocal mid
@@ -358,6 +553,22 @@ class MissionNode(Node):
             text.color.r = text.color.g = text.color.b = text.color.a = 1.0
             text.text = name
             arr.markers.append(text)
+        for mid in self.marker_map.seen_ids():          # カメラで見つけたマーカー（位置が分かったもの）
+            p = self.marker_map.position(mid)
+            if p is None:
+                continue
+            f = base(Marker.CYLINDER, 'found')
+            f.pose.position.x, f.pose.position.y, f.pose.position.z = p[0], p[1], 0.6
+            f.scale.x = f.scale.y = 0.3
+            f.scale.z = 1.2
+            f.color.g, f.color.b, f.color.a = 1.0, 0.4, 0.8
+            arr.markers.append(f)
+            t = base(Marker.TEXT_VIEW_FACING, 'found_label')
+            t.pose.position.x, t.pose.position.y, t.pose.position.z = p[0], p[1], 1.6
+            t.scale.z = 0.4
+            t.color.r = t.color.g = t.color.b = t.color.a = 1.0
+            t.text = f'ID {mid}'
+            arr.markers.append(t)
         for i, (px, py) in enumerate(waypoints):
             s = base(Marker.SPHERE, 'waypoint')
             s.pose.position.x, s.pose.position.y, s.pose.position.z = px, py, 0.2
