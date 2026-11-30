@@ -8,9 +8,15 @@
                                           支柱・岩・砂山を置いた仮想フィールドを、ローバーから見た点群。
                                           KISS-ICP などの LiDAR オドメトリに入力して試せる
   /unilidar/imu   sensor_msgs/Imu        回転の速さだけ
-  /gnss/fix       sensor_msgs/NavSatFix  RTK Fix のとき（誤差 sigma_gnss）。大塚さんの gnss_fix と同じ分け方
-  /gnss           sensor_msgs/NavSatFix  RTK Fix 以外（Float・単独測位・未測位）
+  /gnss/clas      sensor_msgs/NavSatFix  CLAS で Fix のとき（gnss_route:=clas、既定）。大塚さんの gnss_fix と同じ分け方
+  /gnss/fix       sensor_msgs/NavSatFix  RTK（基地局）で Fix のとき（gnss_route:=rtk）
+  /gnss           sensor_msgs/NavSatFix  Fix 以外（Float・単独測位・未測位）
   /gnss/best      sensor_msgs/NavSatFix  有効な測位すべて
+  frame_id は実物の gnss_fix の既定と同じ gps_link（gnss_adapter が gnss_link に直す）
+
+  Fix のときの誤差（gnss_noise:=real、既定。fake_gnss.py）は、実物を止めたまま記録したデータに合わせ、
+  数 cm の幅の中をゆっくりさまよう（10〜20 秒で入れ替わる）。gnss_noise:=white で、これまでの
+  「毎回でたらめに sigma_gnss ずれる」に戻せる。
   （/gnss/quality は gnss_adapter_node が作る）
   /fake/world     sensor_msgs/PointCloud2 仮想フィールド全体（map 座標、表示用、10 秒ごと）
   /fake/truth_path nav_msgs/Path          本当に通った道筋（map 座標、表示用）
@@ -51,6 +57,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import Imu, NavSatFix, NavSatStatus, PointCloud2, PointField
 
+from trc_localization import fake_gnss
 from trc_localization import fake_rovers as fr
 from trc_localization import fake_terrain as ft
 from trc_localization import fake_world
@@ -98,7 +105,13 @@ class FakeSensors(Node):
         self.cmd_timeout = float(self.declare_parameter('cmd_timeout', 0.5).value)
         self.lat0 = self.declare_parameter('lat0', 35.5400).value
         self.lon0 = self.declare_parameter('lon0', 134.2300).value
-        self.sigma_gnss = self.declare_parameter('sigma_gnss', 0.02).value
+        self.sigma_gnss = self.declare_parameter('sigma_gnss', 0.02).value      # gnss_noise:=white のときの誤差
+        self.gnss_noise = self.declare_parameter('gnss_noise', 'real').value   # real / white
+        self.gnss_route = self.declare_parameter('gnss_route', 'clas').value   # clas / rtk
+        self.gnss_frame = self.declare_parameter('gnss_frame', 'gps_link').value
+        if self.gnss_noise not in ('real', 'white') or self.gnss_route not in ('clas', 'rtk'):
+            raise ValueError('gnss_noise は real / white、gnss_route は clas / rtk')
+        self.fixed_noise = fake_gnss.FixedNoise(seed=int(self.declare_parameter('gnss_seed', 7).value))
         self.publish_odom = self.declare_parameter('publish_odom', True).value
         self.publish_cloud = self.declare_parameter('publish_cloud', False).value
         # LiDAR の取付位置（trc_description の値と合わせる）と性能
@@ -156,7 +169,8 @@ class FakeSensors(Node):
         self.odom_pub = self.create_publisher(Odometry, '/lidar/odom', 10)
         self.imu_pub = self.create_publisher(Imu, '/unilidar/imu', 10)
         # gnss_fix と同じ分け方で出す（/gnss/fix = RTK Fix、/gnss = それ以外、/gnss/best = 有効なものすべて）
-        self.gnss_fixed_pub = self.create_publisher(NavSatFix, '/gnss/fix', 10)
+        self.gnss_fixed_pub = self.create_publisher(
+            NavSatFix, '/gnss/clas' if self.gnss_route == 'clas' else '/gnss/fix', 10)
         self.gnss_other_pub = self.create_publisher(NavSatFix, '/gnss', 10)
         self.gnss_best_pub = self.create_publisher(NavSatFix, '/gnss/best', 10)
         self.truth_pub = self.create_publisher(NavSatFix, '/fake/truth', 10)
@@ -325,26 +339,26 @@ class FakeSensors(Node):
                 self.outage_start <= self.t < self.outage_start + self.outage_duration
             kind = self.active(self.gnss_events)
             if in_outage or kind == 'outage':
-                lost = self.navsat(now, 0.0, 'gnss_link', NavSatStatus.STATUS_NO_FIX)
+                lost = self.navsat(now, 0.0, self.gnss_frame, NavSatStatus.STATUS_NO_FIX)
                 lost.latitude = lost.longitude = lost.altitude = float('nan')
                 lost.position_covariance_type = NavSatFix.COVARIANCE_TYPE_UNKNOWN
                 lost.position_covariance = [0.0] * 9
                 self.gnss_other_pub.publish(lost)          # gnss_fix は未測位も /gnss に出す
             elif kind == 'float':
-                self.publish_gnss(self.navsat(now, 0.30, 'gnss_link', NavSatStatus.STATUS_GBAS_FIX), fixed=False)
+                self.publish_gnss(self.navsat(now, 0.30, self.gnss_frame, NavSatStatus.STATUS_GBAS_FIX), fixed=False)
             elif kind == 'single':
-                self.publish_gnss(self.navsat(now, 2.5, 'gnss_link', NavSatStatus.STATUS_FIX), fixed=False)
+                self.publish_gnss(self.navsat(now, 2.5, self.gnss_frame, NavSatStatus.STATUS_FIX), fixed=False)
             elif kind == 'nocov':
                 # GGA だけのときの gnss_fix：単独測位で、精度が不明（共分散 0・UNKNOWN）
-                msg = self.navsat(now, 2.5, 'gnss_link', NavSatStatus.STATUS_FIX)
+                msg = self.navsat(now, 2.5, self.gnss_frame, NavSatStatus.STATUS_FIX)
                 msg.position_covariance = [0.0] * 9
                 msg.position_covariance_type = NavSatFix.COVARIANCE_TYPE_UNKNOWN
                 self.publish_gnss(msg, fixed=False)
             else:
-                msg = self.navsat(now, self.sigma_gnss, 'gnss_link')
+                msg = self.fixed_navsat(now)
                 if self.gnss_jump and not self.jump_done and self.t >= self.gnss_jump[0]:
                     self.jump_done = True              # RTK Fix・精度 2 cm と言いながら、横に跳んだ位置
-                    msg = self.navsat(now, self.sigma_gnss, 'gnss_link', offset=self.gnss_jump[1])
+                    msg = self.fixed_navsat(now, offset=self.gnss_jump[1])
                     self.get_logger().info(f'GNSS を {self.gnss_jump[1]:.1f} m 跳ばしました（RTK Fix のふり）')
                 self.publish_gnss(msg, fixed=True)
             self.truth_pub.publish(self.navsat(now, 0.0, 'base_link'))
@@ -531,9 +545,21 @@ class FakeSensors(Node):
         msg.data = pts.tobytes()
         return msg
 
-    def navsat(self, stamp, sigma, frame, status=NavSatStatus.STATUS_GBAS_FIX, offset=0.0):
-        e = self.e + random.gauss(0.0, sigma) if sigma > 0 else self.e
-        n = self.n + random.gauss(0.0, sigma) if sigma > 0 else self.n
+    def fixed_navsat(self, stamp, offset=0.0):
+        """Fix（RTK / CLAS）のときの測位。"""
+        if self.gnss_noise == 'white':
+            return self.navsat(stamp, self.sigma_gnss, self.gnss_frame, offset=offset)
+        de, dn, du = self.fixed_noise.step(0.2)       # 5 Hz
+        msg = self.navsat(stamp, 0.0, self.gnss_frame, offset=offset, error=(de, dn, du))
+        msg.position_covariance = self.fixed_noise.covariance()
+        return msg
+
+    def navsat(self, stamp, sigma, frame, status=NavSatStatus.STATUS_GBAS_FIX, offset=0.0, error=None):
+        if error is not None:
+            e, n = self.e + error[0], self.n + error[1]
+        else:
+            e = self.e + random.gauss(0.0, sigma) if sigma > 0 else self.e
+            n = self.n + random.gauss(0.0, sigma) if sigma > 0 else self.n
         if offset:                                    # 進行方向の左へずらす
             e -= offset * math.sin(self.yaw)
             n += offset * math.cos(self.yaw)
@@ -545,7 +571,7 @@ class FakeSensors(Node):
         msg.latitude = self.lat0 + math.degrees(n / hm.EARTH_RADIUS)
         msg.longitude = self.lon0 + math.degrees(
             e / (hm.EARTH_RADIUS * math.cos(math.radians(self.lat0))))
-        msg.altitude = 30.0
+        msg.altitude = 30.0 + (error[2] if error is not None else 0.0)
         var = max(sigma, 0.02) ** 2
         msg.position_covariance = [var, 0.0, 0.0, 0.0, var, 0.0, 0.0, 0.0, 4 * var]
         msg.position_covariance_type = NavSatFix.COVARIANCE_TYPE_KNOWN
