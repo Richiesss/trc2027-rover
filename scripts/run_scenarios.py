@@ -32,7 +32,10 @@ from pathlib import Path
 import numpy as np
 
 ROBOT_RADIUS = 0.45
-PASSABLE_HEIGHT = 0.15             # これより低い物（小石・低い岩）は乗り越えるとみなす。障害物検出の height_threshold と同じ
+# これより低い物（小石・低い岩）は乗り越えるとみなす。障害物検出の height_threshold（0.15 m）に、
+# 点群の誤差（2 cm）と余裕を足した値。ちょうど 15 cm の岩は検出できたりできなかったりで、
+# 上に乗っても「接触」と数えていた（search_1 の 15.2 cm の岩。車輪 250〜300 mm なら乗り越えられる高さ）
+PASSABLE_HEIGHT = 0.18
 ROVER_CONTACT = 1.0                 # ほかのローバーと中心どうしがこれより近ければ接触（どちらも半径約 0.5 m）
 
 
