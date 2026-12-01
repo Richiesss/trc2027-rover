@@ -12,8 +12,6 @@
 ```
 trc2027-rover/
 ├── rover/      # 本番のコード（ROS 2 パッケージ。リポジトリ直下で colcon build する）
-├── compose.yaml # Docker で動かす場合の設定（JetPack 6 の機体向け）
-├── docker/     # 同上のイメージ（Dockerfile）
 ├── logs/       # 走行ログ・制御履歴の保存先（コミットしない）
 ├── sandbox/    # センサの動作確認用（自由に試す場所。本番には使わない）
 │   ├── gnss/   #   GNSS（simpleRTK2B + NEO-D9C）の動作確認スクリプト
@@ -58,8 +56,6 @@ python3 -m venv ~/venvs/sandbox
 source ~/venvs/sandbox/bin/activate
 pip install -r ~/trc2027/trc2027-rover/sandbox/requirements.txt
 ```
-
-JetPack 6（Ubuntu 22.04）の機体で Jazzy を使う場合は、Docker の手順（[docs/docker.md](docs/docker.md)）を使います。
 
 ## ハードウェア構成（予定）
 
