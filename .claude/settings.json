@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/claude_hook_pytest.sh",
+            "timeout": 150,
+            "statusMessage": "単体テストを回しています"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$HOME/trc2027/logs/nightly/latest.md\"; if [ -f \"$f\" ]; then echo '【夜間の回帰試験の結果（いちばん新しいもの）】'; awk '/^## 結果の表/{exit} {print}' \"$f\" | head -30; fi; true"
+          }
+        ]
+      }
+    ]
+  }
+}

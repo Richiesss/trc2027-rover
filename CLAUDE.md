@@ -33,7 +33,8 @@ python3 -m pytest -q rover                                   # 単体テスト
 ./scripts/run_scenarios.sh --random 1-4 --search             # CP1 以外はカメラで探す（本番想定）
 python3 scripts/make_sim_mission.py ~/trc2027/missions/r3s --course random:3 --search
 ./scripts/sim_view.sh layout:=random course_seed:=3 slip:=0.15 mission:=$HOME/trc2027/missions/r3s/mission.yaml
-./scripts/foxglove_tunnel.sh                                 # Mac 側。ws://localhost:8765
+./scripts/foxglove_tunnel.sh                                 # Mac 側。ws://localhost:8765（VS Code の Remote-SSH なら自動転送されるので不要）
+cat ~/trc2027/logs/nightly/latest.md                         # 夜間の回帰試験の結果（自動化は docs/automation.md）
 ```
 
 結果は `~/trc2027/logs/scenarios_<日時>/`（`results.md`、`scenario_*.log`、`truth_*.csv`、向き誤差の時系列 `yaw_*.csv`）。

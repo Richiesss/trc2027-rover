@@ -16,7 +16,9 @@ log/
 
 # OS / editor
 .DS_Store
-.vscode/
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
 
 # Docker
 .env

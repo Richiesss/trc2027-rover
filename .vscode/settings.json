@@ -1,0 +1,15 @@
+{
+  // Remote-SSH で trc-dev につないだとき、foxglove_bridge（8765）を手元の Mac に自動で転送する。
+  // Mac の Foxglove で ws://localhost:8765 につなぐ（scripts/foxglove_tunnel.sh は要らない）。
+  "remote.autoForwardPorts": true,
+  "remote.portsAttributes": {
+    "8765": { "label": "foxglove_bridge（シミュレーター・実機）", "onAutoForward": "notify" },
+    "8876": { "label": "ほかの人の foxglove_bridge（使わない）", "onAutoForward": "ignore" }
+  },
+  "terminal.integrated.env.linux": {
+    "ROS_DOMAIN_ID": "28",
+    "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"
+  },
+  "python.testing.pytestEnabled": true,
+  "python.testing.pytestArgs": ["rover"]
+}

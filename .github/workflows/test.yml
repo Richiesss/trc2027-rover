@@ -1,0 +1,39 @@
+# PR と main への push のたびに、GitHub のサーバーでビルドと単体テストを回す。
+# シナリオ試験（シミュレーター）は重いので、ここでは回さない（trc-dev の夜間試験 scripts/nightly.sh で回す）。
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    container: ros:jazzy
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 依存パッケージを入れる
+        run: |
+          apt-get update
+          rosdep update --rosdistro jazzy
+          rosdep install --from-paths rover --ignore-src -y --rosdistro jazzy
+
+      - name: ビルド
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          colcon build --symlink-install --base-paths rover --event-handlers console_cohesion+
+
+      - name: 単体テスト
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source install/setup.bash
+          python3 -m pytest -q rover
