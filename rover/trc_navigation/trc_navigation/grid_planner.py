@@ -116,11 +116,16 @@ class ObstacleGrid:
                     if 0 <= ii < self.n and 0 <= jj < self.n:
                         self.stuck[ii, jj] = True
 
-    def clear_stuck(self) -> bool:
-        """はまった所として通らないにした場所を消す。消したものがあれば True。"""
-        had = bool(self.stuck.any())
-        self.stuck[:] = False
-        return had
+    def clear_stuck(self, near=None, radius: float = 1.0) -> bool:
+        """はまった所として通らないにした場所を消す。near=(x, y) なら、そのまわり radius [m] だけ。消したものがあれば True。"""
+        if near is None:
+            had = bool(self.stuck.any())
+            self.stuck[:] = False
+            return had
+        cx, cy = self.to_xy(np.arange(self.n)[:, None], np.arange(self.n)[None, :])
+        mask = self.stuck & ((cx - near[0]) ** 2 + (cy - near[1]) ** 2 <= radius * radius)
+        self.stuck[mask] = False
+        return bool(mask.any())
 
     def occupied(self) -> np.ndarray:
         occ = (self.hits >= self.p.hits_to_occupy) | self.blocked | self.stuck | self.hazard()
