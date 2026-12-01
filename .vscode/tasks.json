@@ -1,0 +1,64 @@
+{
+  // コマンドパレット →「Tasks: Run Task」で選ぶ（ビルドは Ctrl+Shift+B / Mac は Cmd+Shift+B）。
+  "version": "2.0.0",
+  "options": {
+    "cwd": "${workspaceFolder}",
+    "env": { "ROS_DOMAIN_ID": "28", "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST" },
+    "shell": { "executable": "/bin/bash", "args": ["-c"] }
+  },
+  "tasks": [
+    {
+      "label": "ビルド",
+      "type": "shell",
+      "command": "source /opt/ros/jazzy/setup.bash && source ~/trc2027/deps_ws/install/setup.bash && colcon build --symlink-install --base-paths rover",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "単体テスト",
+      "type": "shell",
+      "command": "source /opt/ros/jazzy/setup.bash && source install/setup.bash && python3 -m pytest -q rover",
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "シナリオ試験（名前を選ぶ）",
+      "type": "shell",
+      "command": "./scripts/run_scenarios.sh --only ${input:scenarios}",
+      "problemMatcher": []
+    },
+    {
+      "label": "シミュレーターを画面で見る（sim_view）",
+      "type": "shell",
+      "command": "./scripts/sim_view.sh -y ${input:simArgs}",
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "シミュレーターを止める",
+      "type": "shell",
+      "command": "./scripts/sim_view.sh --stop",
+      "problemMatcher": []
+    },
+    {
+      "label": "夜間試験の結果を見る",
+      "type": "shell",
+      "command": "cat ~/trc2027/logs/nightly/latest.md 2>/dev/null || echo 'まだ夜間試験の結果がありません'",
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "scenarios",
+      "type": "promptString",
+      "description": "シナリオ名（カンマ区切り。一覧は ./scripts/run_scenarios.sh --list）",
+      "default": "baseline"
+    },
+    {
+      "id": "simArgs",
+      "type": "promptString",
+      "description": "sim_view の引数（例: layout:=random course_seed:=3 slip:=0.15）",
+      "default": ""
+    }
+  ]
+}

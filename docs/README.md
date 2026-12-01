@@ -7,3 +7,4 @@
 | --- | --- |
 | [setup-native.md](setup-native.md) | ROS 2 Jazzy を直接使う開発手順（ビルド、実機なしの試験、センサ、rosbag） |
 | [docker.md](docker.md) | Docker で Jazzy を動かす手順（JetPack 6 の機体向け。今は不要） |
+| [automation.md](automation.md) | 開発の自動化（GitHub Actions・夜間の回帰試験・Claude Code の hook・VS Code） |
