@@ -539,10 +539,11 @@ class LocalPlanner(Node):
                     if len(obs_all) else obs_all
                 backup = len(behind) == 0
                 # はまった所として通らないにした場所に囲まれて動けないことがある（random_3：スロープの上で
-                # 前後 2 か所を通らないにして、その間で回り続けた）。消してから回り直す
-                cleared = self.grid.clear_stuck()
+                # 前後 2 か所を通らないにして、その間で回り続けた）。ローバーのすぐまわり（1 m）だけ消してから回り直す
+                # （全部消すと、やわらかい砂に何度も入り直した：sand_trap）
+                cleared = self.grid.clear_stuck(near=(x, y), radius=1.0)
                 self.get_logger().warn(f'{self.spin_timeout:.0f} 秒回っても抜け道がないので、'
-                                       + ('はまった所として通らないにした場所を消し、' if cleared else '')
+                                       + ('すぐまわりの、はまった所として通らないにした場所を消し、' if cleared else '')
                                        + ('少し下がって、' if backup else '') + '反対向きに回り直します')
                 self.stuck_dir = -self.stuck_dir
                 self.spin_since = now_s
