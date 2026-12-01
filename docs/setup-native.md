@@ -1,9 +1,7 @@
 # ROS 2 Jazzy を直接使う開発手順（JetPack 7 / Ubuntu 24.04）
 
-開発用機 `trc-dev`（JetPack 7.2.1 / Ubuntu 24.04 / ROS 2 Jazzy）で、Docker を使わずに `rover/` のパッケージをビルドして動かす手順です。
+開発用機 `trc-dev`・本番機（どちらも JetPack 7 / Ubuntu 24.04 / ROS 2 Jazzy）で、 `rover/` のパッケージをビルドして動かす手順です。
 Ubuntu 24.04 の PC でも同じ手順で使えます。
-
-> JetPack 6（Ubuntu 22.04）の機体で Jazzy を使う場合だけ、Docker の手順（[docker.md](docker.md)）を使います。
 
 ## パッケージ構成
 
@@ -48,11 +46,18 @@ rosdep update
 チーム専用のドメイン ID を決め、開発中は同じ機体の中だけで通信するようにします。
 
 ```bash
-echo 'export ROS_DOMAIN_ID=27' >> ~/.bashrc                      # チーム専用の番号（Docker の設定と同じ）
+echo 'export ROS_DOMAIN_ID=27' >> ~/.bashrc                      # チーム共通の番号
 echo 'export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST' >> ~/.bashrc  # 同じ機体の中だけでつながる
 source ~/.bashrc
 ros2 daemon stop
 ```
+
+ドメイン ID は 2 つを使い分けます。
+
+| 番号 | 使う場面 |
+| --- | --- |
+| 27 | チーム共通。本番機・ハード担当のノードとつなぐとき（`~/.bashrc` に書く） |
+| 28 | trc-dev で自分のシミュレーター・シナリオ試験を回すとき。ハード担当のノード（foxglove_bridge など）と混ざらないようにする。VS Code のターミナルと夜間の回帰試験では自動で 28 になる |
 
 本番用 Jetson など、別の機体と通信させたいときは `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET` にし、両方の機体で同じ `ROS_DOMAIN_ID` にします。
 `ros2 node list` に身に覚えのないノードが出たら、まずこの設定を確認してください（`ros2 node list --no-daemon` で、その時点で実際に見えているノードだけを表示できる）。

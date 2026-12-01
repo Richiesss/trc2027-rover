@@ -20,8 +20,7 @@ log/
 !.vscode/settings.json
 !.vscode/tasks.json
 
-# Docker
-.env
+# 走行ログ（フォルダだけ残す）
 logs/*
 !logs/.gitkeep
 .pytest_cache/
