@@ -62,13 +62,40 @@ class Vehicle:
         """速度指令 (v, w) を dt 秒あてて、車体の (v, w) を返す。"""
         p = self.p
         if p.model == 'ideal':
+            half = w_cmd * p.track * p.turn_ratio / 2.0
+            self.vl, self.vr = v_cmd - half, v_cmd + half
             return v_cmd, w_cmd
         self.t += dt
         self.queue.append((self.t + p.delay, v_cmd, w_cmd))
         while self.queue and self.queue[0][0] <= self.t:
             _, *cmd = self.queue.popleft()
             self.cmd = tuple(cmd)
-        tl, tr = self.wheel_targets(*self.cmd)
+        return self._advance(*self.wheel_targets(*self.cmd), dt)
+
+    def step_wheels(self, tl: float, tr: float, dt: float):
+        """左右の車輪の目標の速さ [m/s]（マイコンが受けた指令）を dt 秒あてて、車体の (v, w) を返す。
+
+        マイコンの速度制御は各輪で完結している想定なので、遅れ・加速度の上限・最高速度はここで入れる。
+        """
+        p = self.p
+        if p.model == 'ideal':
+            self.vl, self.vr = tl, tr
+            return (tl + tr) / 2.0, (tr - tl) / (p.track * p.turn_ratio)
+        self.t += dt
+        self.queue.append((self.t + p.delay, tl, tr))
+        while self.queue and self.queue[0][0] <= self.t:
+            _, *cmd = self.queue.popleft()
+            self.cmd = tuple(cmd)
+        tl, tr = self.cmd
+        top = max(abs(tl), abs(tr))
+        if top > p.max_wheel_speed:
+            tl, tr = tl * p.max_wheel_speed / top, tr * p.max_wheel_speed / top
+        tl = 0.0 if abs(tl) < p.deadband else tl
+        tr = 0.0 if abs(tr) < p.deadband else tr
+        return self._advance(tl, tr, dt)
+
+    def _advance(self, tl: float, tr: float, dt: float):
+        p = self.p
         a = 1.0 - math.exp(-dt / p.tau) if p.tau > 0 else 1.0
         lim = p.max_accel * dt
         self.vl += max(-lim, min(lim, (tl - self.vl) * a))

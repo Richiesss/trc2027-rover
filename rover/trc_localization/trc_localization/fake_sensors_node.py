@@ -52,11 +52,11 @@ from geometry_msgs.msg import PoseStamped, Twist
 from nav_msgs.msg import Odometry, Path
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from std_msgs.msg import Float64, String
+from std_msgs.msg import Bool, Float64, String
 from visualization_msgs.msg import Marker, MarkerArray
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from sensor_msgs.msg import Imu, NavSatFix, NavSatStatus, PointCloud2, PointField
+from sensor_msgs.msg import BatteryState, Imu, JointState, NavSatFix, NavSatStatus, PointCloud2, PointField
 
 from trc_localization import fake_course
 from trc_localization import fake_gnss
@@ -77,7 +77,7 @@ def parse_events(text: str, default_kind: str = None):
             continue
         f = [v.strip() for v in part.split(':')]
         kind = f[2] if len(f) > 2 else default_kind
-        if kind not in ('outage', 'float', 'single', 'nocov', 'drop'):
+        if kind not in ('outage', 'float', 'single', 'nocov', 'drop', 'estop'):
             raise ValueError(f'トラブルの種類が分かりません: {part}')
         out.append((float(f[0]), float(f[1]), kind))
     return out
@@ -275,6 +275,31 @@ class FakeSensors(Node):
             tau=float(self.declare_parameter('motor_tau', vd.tau, any_number).value),
             max_accel=float(self.declare_parameter('max_accel', vd.max_accel, any_number).value),
             max_wheel_speed=float(self.declare_parameter('max_wheel_speed', vd.max_wheel_speed, any_number).value)))
+        # マイコンの代わり（drive_input:=wheels）：Jetson の base_driver_node から左右の車輪の目標の回転の速さ
+        # （/wheel/command）を受け、4 輪を回して、各輪のエンコーダ・回転の速さ・電流（/wheel/state）、
+        # 電源電圧（/drive/battery）、緊急停止中か（/estop/active）を返す。
+        # 指令が mcu_timeout 秒来なければ止める（Jetson が固まったとき）。緊急停止中は目標を 0 にする（Jetson は動き続ける）
+        self.drive_input = self.declare_parameter('drive_input', 'cmd_vel').value
+        if self.drive_input not in ('cmd_vel', 'wheels'):
+            raise ValueError(f'drive_input は cmd_vel か wheels: {self.drive_input}')
+        self.wheel_radius = float(self.declare_parameter('wheel_radius', 0.14, any_number).value)
+        self.mcu_timeout = float(self.declare_parameter('mcu_timeout', 0.3, any_number).value)
+        self.estop_events = parse_events(self.declare_parameter('estop', '').value, default_kind='estop')  # "開始秒:続く秒; ..."
+        self.wheel_cmd = (0.0, 0.0)
+        self.wheel_cmd_time = None
+        self.wheel_pos = np.zeros(4)                 # 左前・左後・右前・右後 [rad]
+        self.wheel_prev = (0.0, 0.0)
+        self.wheel_current = np.zeros(4)
+        self.estop_on = False
+        self.mcu_stopped = False
+        self.wheel_rng = np.random.default_rng(5)
+        if self.drive_input == 'wheels' and self.drive_mode == 'cmd_vel':
+            self.create_subscription(JointState, '/wheel/command', self.on_wheel_cmd, 10)
+            self.wheel_pub = self.create_publisher(JointState, '/wheel/state', 20)
+            self.battery_pub = self.create_publisher(BatteryState, '/drive/battery', 5)
+            self.estop_pub = self.create_publisher(Bool, '/estop/active', 5)
+            self.get_logger().info(f'マイコンの代わり：/wheel/command の車輪の指令で動きます（車輪の半径 {self.wheel_radius:.3f} m、'
+                                   f'指令が {self.mcu_timeout:.1f} 秒来なければ止める）')
         # カメラの ArUco マーカー検出の代わり（本当の位置から、画角・距離・さえぎる物で写るものを選ぶ）
         self.aruco = bool(self.declare_parameter('aruco', True).value)
         cd = am.CameraParams()
@@ -316,6 +341,61 @@ class FakeSensors(Node):
         self.cmd = (msg.linear.x, msg.angular.z)
         self.cmd_time = self.get_clock().now()
 
+    def on_wheel_cmd(self, msg: JointState):
+        vel = dict(zip(msg.name, msg.velocity))
+        if 'left' in vel and 'right' in vel:
+            self.wheel_cmd = (float(vel['left']), float(vel['right']))
+            self.wheel_cmd_time = self.get_clock().now()
+
+    def wheel_drive(self, now, dt):
+        """マイコンの代わり：車輪の指令（タイムアウト・緊急停止つき）で車体を動かし、(v, w) を返す。"""
+        estop = self.active(self.estop_events) is not None
+        if estop != self.estop_on:
+            self.estop_on = estop
+            self.get_logger().warn('【試験】緊急停止（地上局から）：車輪の目標を 0 にします' if estop
+                                   else '【試験】緊急停止を解除しました')
+            self.estop_pub.publish(Bool(data=estop))
+        stale = self.wheel_cmd_time is None or (now - self.wheel_cmd_time).nanoseconds * 1e-9 > self.mcu_timeout
+        if stale != self.mcu_stopped and self.wheel_cmd_time is not None:
+            self.mcu_stopped = stale
+            if self.t > 5.0:                             # 起動直後のゆらぎは知らせない
+                self.get_logger().warn('マイコン：Jetson からの指令が途切れたので止めます' if stale
+                                       else 'マイコン：Jetson からの指令が戻りました')
+        wl, wr = (0.0, 0.0) if (estop or stale) else self.wheel_cmd
+        r = self.wheel_radius
+        return self.vehicle.step_wheels(wl * r, wr * r, dt)
+
+    def publish_wheels(self, stamp, dt_pub):
+        """各輪のエンコーダ・回転の速さ・電流と、電源電圧（マイコンが返す値の代わり）。"""
+        r = self.wheel_radius
+        vl, vr = self.vehicle.vl, self.vehicle.vr                 # 車輪の表面の速さ（空転しても車輪は回る）
+        noise = 1.0 + self.wheel_rng.normal(0.0, 0.01, 4)
+        speeds = np.array([vl, vl, vr, vr]) / r * noise
+        al, ar = (vl - self.wheel_prev[0]) / dt_pub, (vr - self.wheel_prev[1]) / dt_pub
+        self.wheel_prev = (vl, vr)
+        # 電流のめやす [A]：転がり抵抗 + 加速 + 坂を登る分 + 空転・その場で回るときの横滑り（4 輪それぞれ）
+        climb = max(0.0, -math.sin(self.pitch)) * (1.0 if (vl + vr) >= 0 else -1.0)
+        turn = abs(vr - vl) * 2.0
+        base = 0.4 + 3.0 * climb + 1.5 * self.slip_now + turn
+        acc = np.array([abs(al), abs(al), abs(ar), abs(ar)])
+        moving = (np.abs(speeds) > 0.05).astype(float)
+        self.wheel_current = 0.9 * self.wheel_current + 0.1 * (moving * base + 1.2 * acc)
+        self.wheel_pos += speeds * dt_pub
+        msg = JointState()
+        msg.header.stamp = stamp
+        msg.name = ['front_left', 'rear_left', 'front_right', 'rear_right']
+        msg.position = [float(v) for v in self.wheel_pos]
+        msg.velocity = [float(v) for v in speeds]
+        msg.effort = [float(v) for v in self.wheel_current]
+        self.wheel_pub.publish(msg)
+        if self.tick % 50 == 0:
+            b = BatteryState()
+            b.header.stamp = stamp
+            b.voltage = float(26.4 - 0.0002 * self.t - 0.05 * self.wheel_current.sum())   # 24 V LiFePO4（8 直）のめやす
+            b.present = True
+            self.battery_pub.publish(b)
+            self.estop_pub.publish(Bool(data=self.estop_on))
+
     def velocity(self, now):
         """いまの (前進の速さ [m/s], 回転の速さ [rad/s])。"""
         if self.drive_mode == 'script':
@@ -330,8 +410,11 @@ class FakeSensors(Node):
         dt = self.dt if self.last_time is None else (clock_now - self.last_time).nanoseconds * 1e-9
         dt = min(max(dt, 0.0), 0.1)
         self.last_time = clock_now
-        v, w = self.velocity(clock_now)
-        v, w = self.vehicle.step(v, w, dt)
+        if self.drive_input == 'wheels' and self.drive_mode == 'cmd_vel':
+            v, w = self.wheel_drive(clock_now, dt)
+        else:
+            v, w = self.velocity(clock_now)
+            v, w = self.vehicle.step(v, w, dt)
         if self.dead:
             v, w = 0.0, 0.0
             self.event_pub.publish(String(data=self.dead))
@@ -425,6 +508,9 @@ class FakeSensors(Node):
                     self.get_logger().info(f'GNSS を {self.gnss_jump[1]:.1f} m 跳ばしました（RTK Fix のふり）')
                 self.publish_gnss(msg, fixed=True)
             self.truth_pub.publish(self.navsat(now, 0.0, 'base_link'))
+
+        if self.drive_input == 'wheels' and self.drive_mode == 'cmd_vel' and self.tick % 2 == 0:   # 25 Hz：車輪の状態
+            self.publish_wheels(now, 2 * self.dt)
 
         if self.aruco_markers and self.tick % 10 == 5:   # 5 Hz：カメラのマーカー検出
             self.publish_aruco(now)

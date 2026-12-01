@@ -17,6 +17,7 @@
   <exec_depend>trc_logging</exec_depend>
   <exec_depend>trc_perception</exec_depend>
   <exec_depend>trc_navigation</exec_depend>
+  <exec_depend>trc_drive</exec_depend>
   <exec_depend>ros2bag</exec_depend>
   <exec_depend>foxglove_bridge</exec_depend>
   <exec_depend>rosbag2_storage_mcap</exec_depend>
