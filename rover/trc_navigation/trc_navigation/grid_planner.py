@@ -47,7 +47,8 @@ class ObstacleGrid:
         self.hits = np.zeros((self.n, self.n), dtype=np.uint16)
         self.seen = np.zeros((self.n, self.n), dtype=np.uint8)      # 地面が見えた回数（上限 255）
         self.watched = np.zeros((self.n, self.n), dtype=np.uint8)   # 目の前で見張った回数
-        self.blocked = np.zeros((self.n, self.n), dtype=bool)       # はまった・傾きすぎた場所
+        self.blocked = np.zeros((self.n, self.n), dtype=bool)       # 通らない場所（競技フィールドの外など。消さない）
+        self.stuck = np.zeros((self.n, self.n), dtype=bool)         # はまった・傾きすぎた場所（道がなくなったら消す）
         # 高さの地図（elevation_map）から求めた、急すぎて通れないマスと、坂の通りにくさ（なければ None）
         self.terrain_lethal = None
         self.terrain_extra = None
@@ -113,10 +114,21 @@ class ObstacleGrid:
                 if (di * di + dj * dj) * self.p.resolution ** 2 <= radius * radius:
                     ii, jj = i + di, j + dj
                     if 0 <= ii < self.n and 0 <= jj < self.n:
-                        self.blocked[ii, jj] = True
+                        self.stuck[ii, jj] = True
+
+    def clear_stuck(self, near=None, radius: float = 1.0) -> bool:
+        """はまった所として通らないにした場所を消す。near=(x, y) なら、そのまわり radius [m] だけ。消したものがあれば True。"""
+        if near is None:
+            had = bool(self.stuck.any())
+            self.stuck[:] = False
+            return had
+        cx, cy = self.to_xy(np.arange(self.n)[:, None], np.arange(self.n)[None, :])
+        mask = self.stuck & ((cx - near[0]) ** 2 + (cy - near[1]) ** 2 <= radius * radius)
+        self.stuck[mask] = False
+        return bool(mask.any())
 
     def occupied(self) -> np.ndarray:
-        occ = (self.hits >= self.p.hits_to_occupy) | self.blocked | self.hazard()
+        occ = (self.hits >= self.p.hits_to_occupy) | self.blocked | self.stuck | self.hazard()
         if self.terrain_lethal is not None:
             occ |= self.terrain_lethal
         return occ
@@ -127,7 +139,7 @@ class ObstacleGrid:
         r = int(math.ceil(radius / self.p.resolution))
         a0, a1 = max(i0 - r, 0), min(i0 + r + 1, self.n)
         b0, b1 = max(j0 - r, 0), min(j0 + r + 1, self.n)
-        sub = self.blocked[a0:a1, b0:b1] | ((self.watched[a0:a1, b0:b1] >= self.p.watch_needed)
+        sub = self.blocked[a0:a1, b0:b1] | self.stuck[a0:a1, b0:b1] | ((self.watched[a0:a1, b0:b1] >= self.p.watch_needed)
                                             & (self.seen[a0:a1, b0:b1] == 0))
         if self.terrain_lethal is not None:
             sub = sub | self.terrain_lethal[a0:a1, b0:b1]

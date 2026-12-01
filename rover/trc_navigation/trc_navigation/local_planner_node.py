@@ -108,6 +108,10 @@ class LocalPlanner(Node):
         # （safety_stop / obstacle_detector の解除の余裕と合わせる。合わないと「進む／止まる」を繰り返す）
         self.release_margin = dp('release_margin', 0.3)
         self.resume_cycles = int(self.declare_parameter('resume_cycles', 3).value)
+        # その場で回っても spin_timeout 秒抜け道が見つからなければ、少し下がって反対向きに回り直す
+        # （random_3 で、台地のスロープの下の隅で 12 分回り続けた）
+        self.spin_timeout = dp('spin_timeout', 25.0)
+        self.spin_since = None
         self.lookahead = dp('lookahead', 2.0)
         self.map_range = dp('map_range', 12.0)   # 地図に書くのはこの距離までの点（遠いほど向きのずれが効く）
         self.pose_buf = deque(maxlen=300)         # (時刻, x, y, yaw)：点群を測った時刻の位置を求めるため
@@ -121,6 +125,8 @@ class LocalPlanner(Node):
         self.block_ahead = dp('block_ahead', 1.0)       # 車体の下にかからないよう、ふちが車体から 0.5 m 離れる
         self.block_radius = dp('block_radius', 0.5)
         self.tilt_limit = dp('tilt_limit', 18.0)
+        self.tilt_time = dp('tilt_time', 1.0)        # これだけ続いたら傾きすぎ [s]
+        self.tilt_since = None
         self.max_recoveries = int(self.declare_parameter('max_recoveries', 6).value)
         self.watch_near = dp('watch_near', 0.8)
         self.watch_far = dp('watch_far', 1.6)
@@ -512,6 +518,7 @@ class LocalPlanner(Node):
             else:
                 self.stuck_dir = 1.0 if target[1] >= 0.0 else -1.0   # 目指す点のある側へ回る
                 self.clear_count = 0
+                self.spin_since = now_s
                 now = self.get_clock().now()
                 if self.stuck_log_time is None or (now - self.stuck_log_time).nanoseconds > 5e9:
                     self.get_logger().info('前に進めないので、その場で回って抜け道を探します')
@@ -523,8 +530,29 @@ class LocalPlanner(Node):
             self.clear_count = self.clear_count + 1 if clear else 0
             if self.clear_count >= self.resume_cycles:
                 self.stuck_dir = 0.0
+                self.spin_since = None
                 self.get_logger().info('抜け道が見つかりました', throttle_duration_sec=5.0)
                 cmd.linear.x, cmd.angular.z = plan.v, plan.w
+            elif self.spin_since is not None and now_s - self.spin_since > self.spin_timeout:
+                # 回り続けても抜け道がない：後ろが空いていれば下がり、反対向きに回り直す
+                behind = obs_all[(obs_all[:, 0] < -0.2) & (obs_all[:, 0] > -1.6) & (np.abs(obs_all[:, 1]) < 0.6)] \
+                    if len(obs_all) else obs_all
+                backup = len(behind) == 0
+                # はまった所として通らないにした場所に囲まれて動けないことがある（random_3：スロープの上で
+                # 前後 2 か所を通らないにして、その間で回り続けた）。ローバーのすぐまわり（1 m）だけ消してから回り直す
+                # （全部消すと、やわらかい砂に何度も入り直した：sand_trap）
+                cleared = self.grid.clear_stuck(near=(x, y), radius=1.0)
+                self.get_logger().warn(f'{self.spin_timeout:.0f} 秒回っても抜け道がないので、'
+                                       + ('すぐまわりの、はまった所として通らないにした場所を消し、' if cleared else '')
+                                       + ('少し下がって、' if backup else '') + '反対向きに回り直します')
+                self.stuck_dir = -self.stuck_dir
+                self.spin_since = now_s
+                if backup:
+                    self.recovery = {'until': now_s + self.backup_time}
+                    self.progress.clear()
+                    self.publish_trajectory(np.zeros((0, 3)))
+                    return
+                cmd.angular.z = self.stuck_dir * self.stuck_yaw_rate
             else:
                 cmd.angular.z = self.stuck_dir * self.stuck_yaw_rate
         self.cmd_pub.publish(cmd)
@@ -551,9 +579,17 @@ class LocalPlanner(Node):
         self.progress.append((now, x, y, v_eff))
         self.last_v = v_eff
         tilt = max(abs(self.tilt[0]), abs(self.tilt[1]))
+        # 傾きは IMU の加速度から求めるので、加減速・段差の揺れで一瞬大きく出る（13° のスロープで 18° と出て、
+        # 唯一の下り道を通らないにした：random_3）。tilt_time 秒続いたときだけ傾きすぎとする
         if tilt > self.tilt_limit and v_eff > 0.05:
-            self.start_recovery(f'車体が {tilt:.0f}° 傾いた', obs)
-            return
+            if self.tilt_since is None:
+                self.tilt_since = now
+            elif now - self.tilt_since >= self.tilt_time:
+                self.tilt_since = None
+                self.start_recovery(f'車体が {tilt:.0f}° 傾いた', obs)
+                return
+        else:
+            self.tilt_since = None
         window = [p for p in self.progress if p[0] >= now - self.stuck_time]
         if not window or window[-1][0] - window[0][0] < self.stuck_time - 0.2:
             return
@@ -665,6 +701,11 @@ class LocalPlanner(Node):
             self.get_logger().info(f'目標 ({goal[0]:.1f}, {goal[1]:.1f}) は障害物に近いので、'
                                    f'({path_goal[0]:.1f}, {path_goal[1]:.1f}) を目指します',
                                    throttle_duration_sec=10.0)
+        if path is None and self.grid.clear_stuck():
+            # はまった・傾きすぎた所を「通らない」にしたせいで、道がなくなったのかもしれない（唯一のスロープの上で
+            # 傾きすぎると、下りる道がふさがった：random_3）。通らないにした所を消して、次の計算で探し直す
+            # （競技フィールドの外は grid.blocked に入っていて、消さない）
+            self.get_logger().warn('道筋が見つからないので、はまった所として通らないにした場所を消して探し直します')
         if path is None:
             if not self.path_failed:
                 self.get_logger().warn('地図の上で目標までの道筋が見つかりません。目標へまっすぐ向かいます')
@@ -709,7 +750,7 @@ class LocalPlanner(Node):
         if g.terrain_lethal is not None:
             data = np.where(g.terrain_lethal.T, 80, data).astype(np.int8)
         data = np.where(g.hazard().T, 70, data).astype(np.int8)
-        data = np.where(g.blocked.T, 90, data).astype(np.int8)
+        data = np.where((g.blocked | g.stuck).T, 90, data).astype(np.int8)
         msg.data = data.ravel().tolist()
         self.map_pub.publish(msg)
         if self.use_elevation:

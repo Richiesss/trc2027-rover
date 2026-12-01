@@ -37,7 +37,8 @@ ekf_odom:
     odom0_differential: false
     odom0_queue_size: 10
 
-    # L2 内蔵 IMU。北の基準がないので、回転の速さ（vyaw）だけ使う
+    # L2 内蔵 IMU を imu_level_node で水平面の回転の速さに直したもの（/imu/level。launch で差し替え）。
+    # 北の基準がないので、回転の速さ（vyaw）だけ使う
     imu0: /unilidar/imu
     imu0_config: [false, false, false,
                   false, false, false,

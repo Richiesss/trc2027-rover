@@ -28,7 +28,8 @@ def generate_launch_description():
     gnss = '/gnss/checked'
 
     common = {'use_sim_time': use_sim_time}
-    topics = {'odom0': '/lidar/twist', 'imu0': imu}
+    # EKF・odom_to_twist には、傾きを打ち消した回転の速さ（imu_level_node）を入れる
+    topics = {'odom0': '/lidar/twist', 'imu0': '/imu/level'}
 
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='false',
@@ -45,11 +46,17 @@ def generate_launch_description():
             parameters=[common],
             remappings=[('gnss/checked', '/gnss/checked'), ('gnss/quality', '/gnss/quality')],
         ),
+        # IMU の回転の速さ → 水平面での向きの変わる速さ（坂の上で回っても向きがずれないように）
+        Node(
+            package='trc_localization', executable='imu_level_node', name='imu_level',
+            parameters=[common],
+            remappings=[('imu', imu), ('imu_level', '/imu/level')],
+        ),
         # LiDAR オドメトリ（位置）→ ローバー基準の速度。EKF には速度として入れる
         Node(
             package='trc_localization', executable='odom_to_twist_node', name='lidar_twist',
             parameters=[common],
-            remappings=[('odometry', lidar_odom), ('twist', '/lidar/twist'),
+            remappings=[('odometry', lidar_odom), ('twist', '/lidar/twist'), ('imu', '/imu/level'),
                         ('cmd_vel', '/cmd_vel'), ('lidar_degenerate', '/lidar/degenerate')],
         ),
         Node(

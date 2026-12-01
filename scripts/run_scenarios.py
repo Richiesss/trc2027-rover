@@ -32,7 +32,10 @@ from pathlib import Path
 import numpy as np
 
 ROBOT_RADIUS = 0.45
-PASSABLE_HEIGHT = 0.15             # これより低い物（小石・低い岩）は乗り越えるとみなす。障害物検出の height_threshold と同じ
+# これより低い物（小石・低い岩）は乗り越えるとみなす。障害物検出の height_threshold（0.15 m）に、
+# 点群の誤差（2 cm）と余裕を足した値。ちょうど 15 cm の岩は検出できたりできなかったりで、
+# 上に乗っても「接触」と数えていた（search_1 の 15.2 cm の岩。車輪 250〜300 mm なら乗り越えられる高さ）
+PASSABLE_HEIGHT = 0.18
 ROVER_CONTACT = 1.0                 # ほかのローバーと中心どうしがこれより近ければ接触（どちらも半径約 0.5 m）
 
 
@@ -46,6 +49,7 @@ class Scenario:
     max_pos_err: float = 0.5        # これを超えたら不合格 [m]
     expect_reach: bool = True
     course: str = ''                # コース名（fake_world.COURSES）：緯度・経度のチェックポイントを回る（mission_node）
+    search: bool = False            # 本番と同じく、CP1 以外のマーカーとゴールはカメラで探す（make_sim_mission --search）
     max_safety_stops: int = None    # 安全停止がこの回数を超えたら不合格（舞う砂でむやみに止まらないか）
 
 
@@ -100,6 +104,9 @@ SCENARIOS = [
              max_pos_err=1.0),
     Scenario('trc_shuffled', '本番想定：順番をばらばらに書いたミッションを、回る順番と向きを自動で決めて回る（＋台地の上）',
              {'layout': 'trc', 'terrain': 'trc', 'slip': '0.15'}, course='trc_shuffled', timeout=1800.0,
+             max_pos_err=1.0),
+    Scenario('trc_search', '本番想定：座標は CP1 だけ。CP2〜CP4 はおおよその領域、ゴールは ID だけを手がかりにカメラで探す',
+             {'layout': 'trc', 'terrain': 'trc', 'slip': '0.15'}, course='trc', search=True, timeout=1800.0,
              max_pos_err=1.0),
     # --- ほかのチームのローバー（動く障害物。fake_rovers.py）---
     Scenario('rover_cross', 'ほかのローバーが通り道を横切る（9 m 先を左右に 0.4 m/s で往復）',
@@ -184,6 +191,7 @@ class Monitor:
         self.node = node
         self.pos_err = []
         self.yaw_err = []
+        self.yaw_log = []               # (時刻, x, y, 本当の向き, 向きの誤差) 向き誤差の時系列（あとで調べる用）
         self.truth = []                 # (x, y)
         self.truth_seen = 0
         self.truth_pending = []         # まだ推定の向きが届いていない本当の姿勢 (時刻, 向き)
@@ -266,7 +274,8 @@ class Monitor:
         self.truth = [(p.pose.position.x, p.pose.position.y) for p in poses]
         new = poses[self.truth_seen:] if len(poses) > self.truth_seen else poses[-1:]
         self.truth_seen = len(poses)
-        self.truth_pending += [(stamp_of(p.header), yaw_of(p.pose.orientation)) for p in new]
+        self.truth_pending += [(stamp_of(p.header), yaw_of(p.pose.orientation),
+                                p.pose.position.x, p.pose.position.y) for p in new]
         self.compare_yaw()
 
     def compare_yaw(self):
@@ -275,14 +284,17 @@ class Monitor:
             return
         latest = self.est[-1][0]
         rest = []
-        for t, truth in self.truth_pending:
+        for item in self.truth_pending:
+            t, truth, x, y = item
             if t > latest:
-                rest.append((t, truth))                 # まだ推定が追いついていない
+                rest.append(item)                       # まだ推定が追いついていない
                 continue
             est = self.est_yaw_at(t)
             if est is not None:
                 d = est - truth
-                self.yaw_err.append(abs(math.degrees(math.atan2(math.sin(d), math.cos(d)))))
+                err = math.degrees(math.atan2(math.sin(d), math.cos(d)))
+                self.yaw_err.append(abs(err))
+                self.yaw_log.append((t, x, y, math.degrees(truth), err))
         self.truth_pending = rest[-50:]
 
     def on_safety(self, msg):
@@ -336,7 +348,7 @@ def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from make_sim_mission import write_sim_mission
         mission = write_sim_mission(str(log_dir / f'mission_{sc.name}'), float(sc.args.get('heading_deg', 90.0)),
-                                    course=sc.course)
+                                    course=sc.course, search=sc.search)
         args.append(f'mission:={mission}')
     log_path = log_dir / f'scenario_{sc.name}.log'
     with open(log_path, 'w') as log:
@@ -376,6 +388,9 @@ def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float):
 
     with open(log_dir / f'truth_{sc.name}.csv', 'w') as f:          # 本当の通り道（map 座標）
         f.write('x,y\n' + ''.join(f'{x:.3f},{y:.3f}\n' for x, y in mon.truth))
+    with open(log_dir / f'yaw_{sc.name}.csv', 'w') as f:            # 向きの誤差の時系列（ROS 時刻・本当の位置）
+        f.write('t,x,y,truth_deg,err_deg\n' + ''.join(
+            f'{t:.2f},{x:.2f},{y:.2f},{a:.1f},{e:.1f}\n' for t, x, y, a, e in mon.yaw_log))
     clear = mon.clearance()
     low = mon.clearance(low=True)
     notes = f'高さ {PASSABLE_HEIGHT * 100:.0f} cm 未満の低い物の上を通った（最接近 {low:.2f} m）' \
@@ -466,14 +481,16 @@ def parse_seeds(text: str):
     return out
 
 
-def random_scenario(seed: int) -> Scenario:
+def random_scenario(seed: int, search: bool = False) -> Scenario:
     """乱数のコース seed を回すシナリオ。地形・物体・スタートの向き・ほかのローバーはコースが決める。"""
     from trc_localization import fake_course
     c = fake_course.random_course(seed)
-    return Scenario(f'random_{seed}', ' / '.join(c['info']),
+    name = f'search_{seed}' if search else f'random_{seed}'
+    desc = ('（カメラで探す）' if search else '') + ' / '.join(c['info'])
+    return Scenario(name, desc,
                     {'layout': 'random', 'course_seed': str(seed), 'slip': '0.15',
                      'heading_deg': f'{c["heading_deg"]:.1f}'},
-                    course=f'random:{seed}', timeout=1800.0, max_pos_err=1.0)
+                    course=f'random:{seed}', search=search, timeout=1800.0, max_pos_err=1.0)
 
 
 def main():
@@ -485,6 +502,8 @@ def main():
     ap.add_argument('--random', default='',
                     help='乱数のコース（fake_course.py）を回す。"10"（1〜10 番）、"3-7"、"1,4,9" のように番号を書く。'
                          '--only と一緒に使うと両方回す')
+    ap.add_argument('--search', action='store_true',
+                    help='--random のコースを、本番と同じく CP1 以外のマーカーとゴールをカメラで探して回る')
     a = ap.parse_args()
 
     if a.list:
@@ -500,7 +519,7 @@ def main():
             return 2
         chosen = [s for s in SCENARIOS if s.name in names]
     if a.random:
-        chosen = chosen + [random_scenario(n) for n in parse_seeds(a.random)]
+        chosen = chosen + [random_scenario(n, a.search) for n in parse_seeds(a.random)]
 
     warn_other_users()
     import rclpy

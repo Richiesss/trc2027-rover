@@ -162,11 +162,39 @@ def random_course(seed: int) -> dict:
         'features': features, 'objects': objects, 'rovers': rovers_param(rovers),
         'heading_deg': heading_deg, 'overview': overview, 'has_overview': has_overview,
         'ground_center': GROUND_CENTER, 'ground_size': GROUND_SIZE, 'info': info,
+        'others': others,
     }
 
 
 def rovers_param(rovers) -> str:
     return '; '.join(','.join(f'{v:.2f}' for v in r) for r in rovers)
+
+
+GOAL_ID = 90                 # シミュレーターのゴールのマーカーの ID
+OTHER_ID0 = 101              # ほかのチームのマーカーの ID（101, 102, ...）
+
+
+def aruco_markers(layout: str, course: dict = None) -> dict:
+    """シミュレーターでカメラに写る ArUco マーカー {id: (x, y)}（map 座標）。
+
+    チェックポイントのマーカー・ゴール（GOAL_ID）・ほかのチームのマーカー（OTHER_ID0〜、見分けの練習用）。
+    """
+    if layout == 'random' and course is not None:
+        out = dict(course['markers'])
+        out[GOAL_ID] = course['goal']
+        others = course.get('others', [])
+    elif layout == 'trc':
+        out = dict(fake_world.TRC_MARKERS)
+        out[GOAL_ID] = fake_world.TRC_GOAL
+        others = fake_world.TRC_OTHER_MARKERS
+    elif layout == 'checkpoints':
+        out = dict(fake_world.CHECKPOINT_MARKERS)
+        others = []
+    else:
+        return {}
+    for k, p in enumerate(others):
+        out[OTHER_ID0 + k] = p
+    return out
 
 
 def get_course(name: str) -> dict:

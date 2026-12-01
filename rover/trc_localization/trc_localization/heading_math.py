@@ -51,3 +51,17 @@ def yaw_from_quaternion(x: float, y: float, z: float, w: float) -> float:
 
 def quaternion_from_yaw(yaw: float) -> Tuple[float, float, float, float]:
     return 0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0)
+
+
+def level_yaw_rate(omega, accel) -> float:
+    """傾いた車体のジャイロ（車体座標の回転の速さ omega）から、水平面での向きの変わる速さ [rad/s]。
+
+    accel は加速度計の読み（止まっていれば真上を向く。ならしたもの）。真上の向きへの回転の速さの成分を取る。
+    平らなら omega の z と同じ。坂（傾き θ）でその場で回ると、ジャイロの z は cos θ 倍しか出ないので、
+    z だけを使うと向きの変わり方を少なく見積もる（18° の坂で 1 回転すると約 18° ずれた）。
+    """
+    ax, ay, az = (float(v) for v in accel)
+    n = math.sqrt(ax * ax + ay * ay + az * az)
+    if n < 1e-6:
+        return float(omega[2])
+    return (float(omega[0]) * ax + float(omega[1]) * ay + float(omega[2]) * az) / n

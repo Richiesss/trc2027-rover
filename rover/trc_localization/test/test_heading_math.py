@@ -54,3 +54,17 @@ def test_body_velocity():
     vx, vy, w, dt = body_velocity((0.0, 0.0, 0.0, math.pi / 2), (0.1, 0.0, 0.05, math.pi / 2 + 0.01))
     assert abs(vx - 0.5) < 1e-9 and abs(vy) < 1e-9 and abs(w - 0.1) < 1e-9 and abs(dt - 0.1) < 1e-12
     assert body_velocity((1.0, 0, 0, 0), (1.0, 1, 0, 0)) is None
+
+
+def test_level_yaw_rate_on_slope():
+    import math
+    import numpy as np
+    from trc_localization import heading_math as hm
+    # 20° 機首上げで、水平面でその場で 0.5 rad/s 回る：ジャイロの z は cos 20° 倍しか出ない
+    th = math.radians(20.0)
+    rot = np.array([[math.cos(th), 0, math.sin(th)], [0, 1, 0], [-math.sin(th), 0, math.cos(th)]])  # 車体 → 水平
+    gyro = rot.T @ np.array([0.0, 0.0, 0.5])
+    acc = rot.T @ np.array([0.0, 0.0, 9.81])
+    assert abs(gyro[2] - 0.5 * math.cos(th)) < 1e-9
+    assert abs(hm.level_yaw_rate(gyro, acc) - 0.5) < 1e-9
+    assert abs(hm.level_yaw_rate([0.0, 0.0, 0.3], [0.0, 0.0, 9.81]) - 0.3) < 1e-12

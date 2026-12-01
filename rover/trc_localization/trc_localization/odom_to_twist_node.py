@@ -18,7 +18,14 @@ robot_localization の推奨どおり、速度（ローバー基準の前後・�
   また、LiDAR オドメトリが jump_count 回以上 jump_window 秒のうちに跳んだら、自分で「不安定」と判断して、
   跳ばなくなって jump_hold 秒たつまで同じように速度指令から速さを出す（平らで物の少ないフィールドで起きた）。
 
+IMU との食い違い（何もない台地の上などで、点群の合わせ間違いが小さく続くとき）:
+  跳ぶほどではない合わせ間違いでも、回転の速さが IMU のジャイロと合わなかったり、
+  スキッドステアではありえない横向きの速さ（max_lateral 超え）が出たりする。
+  間違った速度が EKF に入ると、GNSS の位置と食い違う分を「向きのずれ」で埋めようとして、向きが 10〜40° ずれた。
+  そこで、同じ時間の IMU の回転量と max_yaw_mismatch [rad/s] 以上違う値・横向きに速すぎる値も、跳んだものとして捨てる。
+
 入力:  odometry          nav_msgs/Odometry（pose だけ使う）
+       imu               sensor_msgs/Imu（回転の速さ。LiDAR オドメトリの回転と比べる）
        cmd_vel           geometry_msgs/Twist（モータへの速度指令）
        lidar_degenerate  std_msgs/Bool（true の間は速度指令から速度を作る）
 出力:  twist        nav_msgs/Odometry（twist だけ有効、child_frame_id は base_frame）
@@ -29,6 +36,7 @@ import math
 import rclpy
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
+from sensor_msgs.msg import Imu
 from std_msgs.msg import Bool
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -76,12 +84,31 @@ class OdomToTwist(Node):
         self.jump_hold = float(self.declare_parameter('jump_hold', 5.0).value)
         self.jumps = []                                  # 跳んだ時刻 [s]
         self.unstable_until = 0.0
+        # IMU との食い違い
+        self.max_yaw_mismatch = float(self.declare_parameter('max_yaw_mismatch', 0.12).value)   # [rad/s]
+        self.max_lateral = float(self.declare_parameter('max_lateral', 0.2).value)              # [m/s]
+        self.gyro = []                                   # (時刻, 回転の速さ) IMU の履歴
+        self.mismatched = 0
         self.frame_id = 'odom'
+        self.create_subscription(Imu, 'imu', self.on_imu, 50)
         self.pub = self.create_publisher(Odometry, 'twist', 10)
         self.create_subscription(Odometry, 'odometry', self.on_odom, 20)
         self.create_subscription(Twist, 'cmd_vel', self.on_cmd, 10)
         self.create_subscription(Bool, 'lidar_degenerate', self.on_degenerate, 10)
         self.create_timer(0.1, self.publish_from_cmd)
+
+    def on_imu(self, msg: Imu):
+        t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        self.gyro.append((t, msg.angular_velocity.z))
+        if len(self.gyro) > 2000:
+            del self.gyro[:1000]
+
+    def imu_yaw_rate(self, t0: float, t1: float):
+        """t0〜t1 の IMU の回転の速さの平均（IMU がなければ None）。"""
+        vals = [w for t, w in self.gyro if t0 <= t <= t1]
+        if len(vals) < 2:
+            return None
+        return sum(vals) / len(vals)
 
     def on_cmd(self, msg: Twist):
         self.cmd = (msg.linear.x, msg.angular.z, self.get_clock().now())
@@ -160,11 +187,16 @@ class OdomToTwist(Node):
         expected = v_cmd * (1.0 - self.slip)
         against = (v_cmd > 0.1 and vx < -0.15) or (v_cmd < -0.1 and vx > 0.15)   # 指令と逆向き
         too_fast = self.cmd is not None and abs(vx) > abs(expected) + self.cmd_margin
-        if math.hypot(vx, vy) > self.max_speed or abs(w) > self.max_yaw_rate or against or too_fast:
+        w_imu = self.imu_yaw_rate(prev[0], t)
+        mismatch = (w_imu is not None and abs(w - w_imu) > self.max_yaw_mismatch) or abs(vy) > self.max_lateral
+        if mismatch:
+            self.mismatched += 1
+        if math.hypot(vx, vy) > self.max_speed or abs(w) > self.max_yaw_rate or against or too_fast or mismatch:
             self.rejected += 1
             self.get_logger().warn(
                 f'LiDAR オドメトリが跳んだので捨てました（{math.hypot(vx, vy):.1f} m/s, '
-                f'{math.degrees(w):.0f}°/s、累計 {self.rejected} 回）', throttle_duration_sec=5.0)
+                f'{math.degrees(w):.0f}°/s、累計 {self.rejected} 回。うち IMU・横向きとの食い違い {self.mismatched} 回）',
+                throttle_duration_sec=5.0)
             self.on_jump()
             return
         if self.use_cmd():
