@@ -57,7 +57,8 @@ def generate_launch_description():
             package='trc_localization', executable='odom_to_twist_node', name='lidar_twist',
             parameters=[common],
             remappings=[('odometry', lidar_odom), ('twist', '/lidar/twist'), ('imu', '/imu/level'),
-                        ('cmd_vel', '/cmd_vel'), ('lidar_degenerate', '/lidar/degenerate')],
+                        ('cmd_vel', '/cmd_vel'), ('lidar_degenerate', '/lidar/degenerate'),
+                        ('wheel_odom', '/wheel/odom'), ('wheel_slip', '/wheel/slip')],
         ),
         Node(
             package='robot_localization', executable='ekf_node', name='ekf_odom',

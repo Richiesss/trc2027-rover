@@ -200,6 +200,8 @@ class LocalPlanner(Node):
         self.create_subscription(PointCloud2, '/obstacles/ground', self.on_ground, 5)
         self.create_subscription(PoseStamped, '/goal_pose', self.on_goal, 5)
         self.create_subscription(Bool, '/obstacles/stop', self.on_stop, 10)
+        self.create_subscription(Bool, '/estop/active', self.on_estop, 10)
+        self.estop = False
         self.create_subscription(Vector3Stamped, '/terrain/tilt', self.on_tilt, 10)
         self.create_subscription(Odometry, '/odometry/local', self.on_local, 10)
         if self.use_elevation:
@@ -377,6 +379,22 @@ class LocalPlanner(Node):
         self.get_logger().info(f'ウェイポイントを受け取りました（{len(self.waypoints)} 個）: {pts}')
         self.replan()
 
+    def on_estop(self, msg: Bool):
+        """緊急停止（マイコンが車輪の目標を 0 にしている）。止まっている間は「はまった」「抜け道を探す」と判断しない。"""
+        if msg.data != self.estop:
+            self.estop = msg.data
+            self.get_logger().warn('緊急停止中です。解除されるまで待ちます' if msg.data else '緊急停止が解除されたので進みます')
+            self.reset_motion_state()
+
+    def reset_motion_state(self):
+        """はまった判定・その場で回る・下がる、の途中経過を捨てる（緊急停止のあとに、止まっていた分を誤解しない）。"""
+        self.progress.clear()
+        self.stuck_dir = 0.0
+        self.spin_since = None
+        self.tilt_since = None
+        self.recovery = None
+        self.clear_count = 0
+
     def on_stop(self, msg: Bool):
         self.safety_stop = msg.data
 
@@ -395,6 +413,9 @@ class LocalPlanner(Node):
 
     def step(self):
         self.publish_waypoints()
+        if self.estop:
+            self.cmd_pub.publish(Twist())
+            return
         if not self.waypoints:
             if not self.done_logged and self.pose is not None:
                 self.get_logger().info('すべてのウェイポイントに着きました')

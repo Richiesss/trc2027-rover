@@ -14,7 +14,9 @@
   - local_planner     : 目標（waypoints）へ向かって、障害物をよけながら進む速度指令を出す（driver:=planner、既定）
     scripted_driver   : 決まった道筋の速度指令を出す（直進 12 秒 → 左に曲がり続ける）（driver:=script）
   - safety_stop       : 前方に障害物があれば前進を止める（safety:=false で通り抜ける）
-  - fake_sensors_node : 速度指令どおりに動き、仮想フィールドの点群（/unilidar/cloud）・IMU・GNSS を出す
+  - base_driver       : /cmd_vel → 左右の車輪の指令（/wheel/command）、エンコーダ → 車輪オドメトリ（drive:=wheels、既定）
+  - fake_sensors_node : 車輪の指令で動き（マイコンの代わり。エンコーダ・電流・電圧・緊急停止も返す）、
+                        仮想フィールドの点群（/unilidar/cloud）・IMU・GNSS を出す
   - KISS-ICP          : 点群から LiDAR オドメトリ（/kiss/odometry）を作る
   - 位置推定一式       : 取付位置の TF + 2段の EKF + 向きの初期化（+ 制御履歴）
   - 障害物検出         : 点群から地面を除いて障害物を見つける（obstacles:=false で止める）
@@ -103,6 +105,13 @@ def generate_launch_description():
                               description='周りの物体: default（支柱・岩・壁）/ bare（何もない砂地）'),
         DeclareLaunchArgument('mission', default_value='',
                               description='自律ミッションのファイル（緯度・経度のチェックポイント）。指定すると waypoints は使わない'),
+        DeclareLaunchArgument('drive', default_value='wheels',
+                              description='wheels：Jetson の駆動ノード（base_driver）が車輪の指令をマイコンの代わりに送る（実機と同じ）／'
+                                          'cmd_vel：これまでどおり /cmd_vel で直接動く'),
+        DeclareLaunchArgument('estop', default_value='',
+                              description='試験用：地上局から緊急停止する "開始秒:続く秒; ..."（マイコンが車輪の目標を 0 にする）'),
+        DeclareLaunchArgument('driver_freeze', default_value='-1.0',
+                              description='試験用：この秒数のあと Jetson の駆動ノードが指令を送らなくなる（マイコン側で止まるか）'),
         DeclareLaunchArgument('safety', default_value='true',
                               description='true で、前方に障害物があるときに前進を止める（obstacles:=true のときだけ）'),
 
@@ -116,6 +125,14 @@ def generate_launch_description():
         IncludeLaunchDescription(
             PathJoinSubstitution([FindPackageShare('trc_localization'), 'launch', 'lidar_odometry.launch.py']),
         ),
+        # Jetson 側の駆動：/cmd_vel → 左右の車輪の指令（/wheel/command）、エンコーダ → 車輪オドメトリ（/wheel/odom）
+        GroupAction(scoped=True, condition=IfCondition(PythonExpression(
+                ["'", LaunchConfiguration('drive'), "' == 'wheels'"])), actions=[
+            IncludeLaunchDescription(
+                PathJoinSubstitution([FindPackageShare('trc_bringup'), 'launch', 'drive.launch.py']),
+                launch_arguments={'freeze_at': LaunchConfiguration('driver_freeze')}.items(),
+            ),
+        ]),
         # scoped：読み込み先の引数（safety など）が、こちらの同じ名前の設定を上書きしないように
         GroupAction(scoped=True, condition=IfCondition(LaunchConfiguration('obstacles')), actions=[
             IncludeLaunchDescription(
@@ -188,6 +205,8 @@ def generate_launch_description():
                     'gnss_noise': ParameterValue(LaunchConfiguration('gnss_noise'), value_type=str),
                     'course_seed': ParameterValue(LaunchConfiguration('course_seed'), value_type=int),
                     'gnss_route': ParameterValue(LaunchConfiguration('gnss_route'), value_type=str),
+                    'drive_input': ParameterValue(LaunchConfiguration('drive'), value_type=str),
+                    'estop': ParameterValue(LaunchConfiguration('estop'), value_type=str),
                 }],
             ),
         ]),

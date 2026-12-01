@@ -51,6 +51,7 @@ class Scenario:
     course: str = ''                # コース名（fake_world.COURSES）：緯度・経度のチェックポイントを回る（mission_node）
     search: bool = False            # 本番と同じく、CP1 以外のマーカーとゴールはカメラで探す（make_sim_mission --search）
     max_safety_stops: int = None    # 安全停止がこの回数を超えたら不合格（舞う砂でむやみに止まらないか）
+    freeze: bool = False            # Jetson が固まる試験：指令が止まったあと、マイコン側で止まり続けるか（着かなくてよい）
 
 
 SCENARIOS = [
@@ -75,6 +76,10 @@ SCENARIOS = [
              waypoints='14,0', timeout=200.0),
     Scenario('clutter', '岩が 11 個ばらまかれた中を抜けて 14 m 先へ', {'layout': 'clutter'}, waypoints='14,0'),
     Scenario('square', '4 地点を回る（約 60 m）', waypoints='18,-10;18,0;0,-10;0,0', timeout=320.0),
+    Scenario('estop', '走っている途中（20 秒後）に地上局から 15 秒間の緊急停止。止まり、解除後に最後まで行く',
+             {'estop': '20:15'}, timeout=200.0),
+    Scenario('driver_freeze', 'Jetson が固まる（25 秒後に駆動ノードが指令を送らなくなる）。マイコン側で止まり続ける',
+             {'driver_freeze': '25.0'}, timeout=60.0, expect_reach=False, freeze=True),
     Scenario('checkpoints', '緯度・経度のチェックポイント 2 つを跨ぎ切って最後の地点へ', {'layout': 'checkpoints'},
              course='checkpoints', timeout=240.0),
     Scenario('checkpoints_h200', '同じコースを、スタートの向き 東から 200° で', {'layout': 'checkpoints',
@@ -188,11 +193,15 @@ class Monitor:
         from rclpy.qos import DurabilityPolicy, QoSProfile
         from sensor_msgs.msg import PointCloud2
         from std_msgs.msg import Bool, Float64, String
+        from sensor_msgs.msg import JointState
         self.node = node
         self.pos_err = []
         self.yaw_err = []
         self.yaw_log = []               # (時刻, x, y, 本当の向き, 向きの誤差) 向き誤差の時系列（あとで調べる用）
         self.truth = []                 # (x, y)
+        self.truth_t = []               # (時刻, x, y)
+        self.estop_log = []             # (時刻, 緊急停止中か)
+        self.last_wheel_cmd = None      # 最後に車輪の指令が来た時刻
         self.truth_seen = 0
         self.truth_pending = []         # まだ推定の向きが届いていない本当の姿勢 (時刻, 向き)
         self.world = None
@@ -217,12 +226,15 @@ class Monitor:
                                      QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)),
             node.create_subscription(String, '/fake/event', self.on_event, 10),
             node.create_subscription(Float64, '/fake/rover_distance', self.on_rover, 20),
+            node.create_subscription(Bool, '/estop/active', self.on_estop, 10),
+            node.create_subscription(JointState, '/wheel/command', self.on_wheel_cmd, 10),
         ]
         self.rover_min = float('inf')
         self.rover_contacts = 0
         self.rover_touching = False
         self.start = time.monotonic()
         self.start_wall = time.time()
+        self.start_ros = self.now()
         self.end_reason = None
         self.end_elapsed = 0.0
 
@@ -269,9 +281,27 @@ class Monitor:
         w = (t - t0) / (t1 - t0) if t1 > t0 else 0.0
         return a0 + w * math.atan2(math.sin(a1 - a0), math.cos(a1 - a0))
 
+    def now(self):
+        return self.node.get_clock().now().nanoseconds * 1e-9
+
+    def on_estop(self, msg):
+        if not self.estop_log or self.estop_log[-1][1] != msg.data:
+            self.estop_log.append((self.now(), bool(msg.data)))
+
+    def on_wheel_cmd(self, msg):
+        self.last_wheel_cmd = self.now()
+
+    def moved(self, t0, t1):
+        """t0〜t1 のあいだに本当の位置が動いた距離のいちばん大きい値（そのあいだの点がなければ None）。"""
+        pts = np.array([(x, y) for t, x, y in self.truth_t if t0 <= t <= t1])
+        if len(pts) < 2:
+            return None
+        return float(np.max(np.hypot(*(pts - pts[0]).T)))
+
     def on_truth(self, msg):
         poses = msg.poses
         self.truth = [(p.pose.position.x, p.pose.position.y) for p in poses]
+        self.truth_t = [(stamp_of(p.header), p.pose.position.x, p.pose.position.y) for p in poses]
         new = poses[self.truth_seen:] if len(poses) > self.truth_seen else poses[-1:]
         self.truth_seen = len(poses)
         self.truth_pending += [(stamp_of(p.header), yaw_of(p.pose.orientation),
@@ -434,7 +464,36 @@ def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float):
                      f'・{used / 60:.1f} 分（時間点 {p_time:.2f}）')
     if mon.dead:
         problems.append(f'{mon.dead}した')
-    if mon.end_reason != 'finished' and not mon.end_reason.startswith('時間切れ'):
+    if 'estop' in sc.args:
+        # 緊急停止の間（止まりきるまでの 1.5 秒を除く）に動いていないか
+        spans, on_t = [], None
+        for t_, on in mon.estop_log:
+            if on:
+                on_t = t_
+            elif on_t is not None:
+                spans.append((on_t, t_))
+                on_t = None
+        if not spans:
+            problems.append('緊急停止が起きなかった（または解除されなかった）')
+        for a, b in spans:
+            d = mon.moved(a + 1.5, b)
+            notes = (notes + '・' if notes else '') + f'緊急停止 {b - a:.0f} 秒・その間に動いた距離 {d if d is not None else float("nan"):.2f} m'
+            if d is None or d > 0.15:
+                problems.append('緊急停止中に動いた' if d is not None else '緊急停止中の位置が分からない')
+    if sc.freeze:
+        if mon.last_wheel_cmd is None:
+            problems.append('車輪の指令が一度も来なかった')
+        else:
+            before = mon.moved(mon.start_ros, mon.last_wheel_cmd)
+            after = mon.moved(mon.last_wheel_cmd + 1.0, mon.now())
+            notes = (notes + '・' if notes else '') + f'指令が止まるまでに {before or 0:.1f} m 進み、止まってから {after if after is not None else float("nan"):.2f} m 動いた'
+            if not before or before < 1.0:
+                problems.append('指令が止まる前に走っていない')
+            if after is None or after > 0.15:
+                problems.append('指令が止まったのに動き続けた')
+    if sc.freeze and mon.end_reason.startswith('時間切れ'):
+        pass                                     # 着かないのが正しい
+    elif mon.end_reason != 'finished' and not mon.end_reason.startswith('時間切れ'):
         problems.append(f'試験が {mon.end_elapsed:.0f} 秒で止まった（{mon.end_reason}）')
     elif mon.end_reason.startswith('時間切れ'):
         problems.append(mon.end_reason)

@@ -24,7 +24,12 @@ IMU との食い違い（何もない台地の上などで、点群の合わせ�
   間違った速度が EKF に入ると、GNSS の位置と食い違う分を「向きのずれ」で埋めようとして、向きが 10〜40° ずれた。
   そこで、同じ時間の IMU の回転量と max_yaw_mismatch [rad/s] 以上違う値・横向きに速すぎる値も、跳んだものとして捨てる。
 
+車輪のエンコーダ（wheel_odom、base_driver_node の /wheel/odom）が来ていれば、速度指令の代わりに
+車輪の回転から求めた速さを使う（指令より正確：加減速の遅れ・最高速度の頭打ちが入っている）。
+空転の割合は「1 − LiDAR オドメトリの速さ / 車輪の速さ」で、本当の空転率になる（wheel_slip に出す）。
+
 入力:  odometry          nav_msgs/Odometry（pose だけ使う）
+       wheel_odom        nav_msgs/Odometry（車輪の回転から求めた速さ。なければ速度指令を使う）
        imu               sensor_msgs/Imu（回転の速さ。LiDAR オドメトリの回転と比べる）
        cmd_vel           geometry_msgs/Twist（モータへの速度指令）
        lidar_degenerate  std_msgs/Bool（true の間は速度指令から速度を作る）
@@ -37,7 +42,7 @@ import rclpy
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, Float64
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 
@@ -78,6 +83,7 @@ class OdomToTwist(Node):
         self.slip_max = float(self.declare_parameter('slip_max', 0.6).value)
         self.cmd_timeout = float(self.declare_parameter('cmd_timeout', 0.5).value)
         self.cmd = None                                 # (v, w, 受信時刻)
+        self.wheel = None                               # (車輪の速さ v, 受信時刻)
         self.degenerate = False
         self.jump_window = float(self.declare_parameter('jump_window', 5.0).value)
         self.jump_count = int(self.declare_parameter('jump_count', 3).value)
@@ -94,6 +100,8 @@ class OdomToTwist(Node):
         self.pub = self.create_publisher(Odometry, 'twist', 10)
         self.create_subscription(Odometry, 'odometry', self.on_odom, 20)
         self.create_subscription(Twist, 'cmd_vel', self.on_cmd, 10)
+        self.create_subscription(Odometry, 'wheel_odom', self.on_wheel, 20)
+        self.slip_pub = self.create_publisher(Float64, 'wheel_slip', 5)
         self.create_subscription(Bool, 'lidar_degenerate', self.on_degenerate, 10)
         self.create_timer(0.1, self.publish_from_cmd)
 
@@ -122,10 +130,19 @@ class OdomToTwist(Node):
                 self.get_logger().info('点群の手がかりが戻ったので、LiDAR オドメトリに戻します')
         self.degenerate = msg.data
 
+    def on_wheel(self, msg: Odometry):
+        self.wheel = (msg.twist.twist.linear.x, self.get_clock().now())
+
     def fresh_cmd(self):
-        if self.cmd is None or (self.get_clock().now() - self.cmd[2]).nanoseconds * 1e-9 > self.cmd_timeout:
-            return 0.0, 0.0
-        return self.cmd[0], self.cmd[1]
+        """いまの (前進の速さ, 回転の速さ)。前進は、車輪のエンコーダが来ていればその速さ、なければ速度指令。"""
+        now = self.get_clock().now()
+        if self.cmd is None or (now - self.cmd[2]).nanoseconds * 1e-9 > self.cmd_timeout:
+            v, w = 0.0, 0.0
+        else:
+            v, w = self.cmd[0], self.cmd[1]
+        if self.wheel is not None and (now - self.wheel[1]).nanoseconds * 1e-9 < 0.3:
+            v = self.wheel[0]
+        return v, w
 
     def learn_slip(self, vx: float):
         """LiDAR オドメトリが使えるあいだに、速度指令と実際の速さから空転の割合を覚える。"""
@@ -135,6 +152,7 @@ class OdomToTwist(Node):
         slip = 1.0 - vx / v
         if 0.0 <= slip <= self.slip_max:                 # はまっている最中などは覚えない
             self.slip = 0.98 * self.slip + 0.02 * slip
+            self.slip_pub.publish(Float64(data=float(self.slip)))
 
     def now_s(self) -> float:
         return self.get_clock().now().nanoseconds * 1e-9

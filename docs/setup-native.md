@@ -359,6 +359,8 @@ GNSS の劣化、LiDAR の途切れ、狭いすき間や袋小路などを順に
 | `trc_auto` | 同じ寄り道を、経由地点なしで（高さの地図からスロープを見つける） | 同上 |
 | `trc_shuffled` | 順番をばらばらに書いたミッションを、`order: auto` で並べ替えて回る | 同上 |
 | `trc_search` | 座標は CP1 だけ。CP2〜CP4 はおおよその領域、ゴールは ID だけを手がかりにカメラで探す | 同上 |
+| `estop` | 走っている途中に 15 秒の緊急停止 | 止まっている間に動かない・解除後に着く |
+| `driver_freeze` | Jetson の駆動ノードが固まる | 指令が止まってから動かない |
 | `rover_cross` | ほかのローバーが 9 m 先を左右に往復して横切る | 到着・ほかのローバーと中心どうし 1.0 m 未満にならない |
 | `rover_headon` | ほかのローバーが正面から来る | 同上 |
 | `rover_parked` | ほかのローバーが通り道に止まっている | 同上 |
@@ -592,6 +594,47 @@ Foxglove では `/mission/markers` に、見つけたマーカー（緑の柱と
 > - ゴールの画像の中にマーカーが写っていない場合：画像の景色と、走りながら撮った画像を照らし合わせて場所を推定する必要がある（未対応）。
 >   いまは、走っている間ずっとゴールの ID を探していて、見つからなければフィールド全体を往復して探す
 > - カメラの取付位置・向き（TF）を `trc_description` に足す
+
+#### 駆動系（Jetson ↔ マイコン）とシミュレーター
+
+大塚さんと決めた分担に合わせて、Jetson 側の駆動ノード（`trc_drive/base_driver_node`）を作りました。
+シミュレーターは、マイコンの代わりをします（`drive:=wheels`、既定。これまでどおり /cmd_vel で直接動くのは `drive:=cmd_vel`）。
+
+```
+local_planner → /cmd_vel_nav → safety_stop → /cmd_vel → base_driver（Jetson）→ /wheel/command → マイコン
+                                                        ↑ /wheel/odom         ← /wheel/state ←（各輪のエンコーダ・電流）
+                                                                              ← /drive/battery（電源電圧）
+                                                                              ← /estop/active（緊急停止中か）
+```
+
+| トピック | 型 | 向き | 中身 |
+| --- | --- | --- | --- |
+| `/wheel/command` | sensor_msgs/JointState | Jetson → マイコン | name `[left, right]`、velocity [rad/s]。20 Hz で送り続ける |
+| `/wheel/state` | sensor_msgs/JointState | マイコン → Jetson | name `[front_left, rear_left, front_right, rear_right]`、position [rad]・velocity [rad/s]・effort [A] |
+| `/drive/battery` | sensor_msgs/BatteryState | マイコン → Jetson | voltage [V] |
+| `/estop/active` | std_msgs/Bool | マイコン → Jetson | 緊急停止中か（変わったときと 1 秒ごと） |
+| `/wheel/odom` | nav_msgs/Odometry | Jetson | 車輪の回転から求めた速さ（twist だけ） |
+| `/wheel/slip` | std_msgs/Float64 | Jetson | 空転の割合（1 − LiDAR オドメトリの速さ / 車輪の速さ） |
+
+- **左右の車輪の速さ**：`vl = v − w·B·k/2`、`vr = v + w·B·k/2`（B：左右の間隔、k：回りにくさ）。寸法は `trc_drive/config/drive.yaml`（決まったら合わせる）。
+  k は実機で、その場で 1 回転する指令を出して実際に回った角度から求める
+- **止める仕組み**：Jetson は /cmd_vel が 0.5 秒来なければ 0 を送る。マイコン（シミュレーターの代わり）は 0.3 秒指令が来なければ止める（Jetson が固まったとき）
+- **緊急停止**：マイコンが目標を 0 にし、`/estop/active` を返す。Jetson は動き続け、経路計画（`local_planner`）は止まって待ち、
+  はまった判定・抜け道探しをしない。ミッション（`mission_node`）は探す時間を数えない（競技の残り時間は数える）
+- **車輪オドメトリ**：`odom_to_twist` が、LiDAR オドメトリが使えない間（何もない台地の上など）に出す速さを、
+  これまでの「速度指令 ×（1 − 空転 36 %）」から「車輪の速さ ×（1 − 測った空転率）」に変えた。
+  LiDAR オドメトリが使える間は、車輪の速さとの比で空転率を覚える（`/wheel/slip`）。
+  車輪の速さは空転すると多めに出るので、EKF には直接は入れていない
+- **実機でやること**：マイコン（RoboClaw）との通信ノード（`/wheel/command` を受けて `/wheel/state` などを返す）。通信方式が決まってから
+
+試験：`estop`（20 秒後に 15 秒の緊急停止。止まっている間に動かないか・解除後に最後まで行くか）、
+`driver_freeze`（25 秒後に Jetson の駆動ノードが固まる。マイコン側で止まり続けるか）。
+
+```bash
+ros2 launch trc_bringup sim_test.launch.py estop:="20:15"        # 緊急停止を試す
+ros2 launch trc_bringup sim_test.launch.py driver_freeze:=25.0   # Jetson が固まったつもり
+ros2 topic echo /wheel/state                                     # 各輪のエンコーダ・回転の速さ・電流
+```
 
 #### 車体の動き（シミュレーター）
 

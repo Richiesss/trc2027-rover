@@ -44,7 +44,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from robot_localization.srv import FromLL
 from sensor_msgs.msg import Imu, PointCloud2
 from sensor_msgs_py import point_cloud2 as pc2
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 from visualization_msgs.msg import Marker, MarkerArray
 
 from trc_navigation import marker_map as mm
@@ -121,6 +121,8 @@ class MissionNode(Node):
         self.create_subscription(Imu, '/heading/imu', self.on_heading, 10)
         self.create_subscription(Path, '/planner/waypoints', self.on_remaining, 10)
         self.create_subscription(PointCloud2, '/aruco/detections', self.on_detections, 10)
+        self.create_subscription(Bool, '/estop/active', self.on_estop, 10)
+        self.estop_since = None          # 緊急停止が始まった時刻（止まっている間は、探す時間を数えない）
         self.from_ll = self.create_client(FromLL, 'fromLL')
         self.convert_timeout = float(self.declare_parameter('convert_timeout', 3.0).value)
         self.create_timer(0.5, self.tick)
@@ -160,8 +162,24 @@ class MissionNode(Node):
         if remaining == 0 and done == self.sent_count:
             self.leg_finished()                      # 区間の終わり：次の区間へ（なければミッション完了）
 
+    def on_estop(self, msg):
+        now = self.now_s()
+        if msg.data and self.estop_since is None:
+            self.estop_since = now
+            self.set_status('緊急停止中')
+        elif not msg.data and self.estop_since is not None:
+            paused = now - self.estop_since
+            self.estop_since = None
+            # 止まっていた分、探す時間・探す地点の待ち時間を延ばす（競技の残り時間は延ばさない）
+            self.search_started += paused
+            if self.point_since is not None:
+                self.point_since += paused
+            self.set_status(f'緊急停止が解除されました（{paused:.0f} 秒止まっていました）')
+
     # --- 状態の進め方（2 Hz）---
     def tick(self):
+        if self.estop_since is not None:
+            return
         if self.state == 'running' and self.leg == 'search' and self.search_entry is not None:
             e = self.search_entry
             if self.resolve(e):
