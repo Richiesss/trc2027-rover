@@ -1,0 +1,72 @@
+# CLAUDE.md — trc2027-rover
+
+鳥取ローバーチャレンジ 2027（エントリー部門、大会 2027/3/19〜21、エントリー締切・設計計画書 2027/1/8）のローバーのソフト。
+2 人チーム：島野（ソフト）、大塚さん（ハード・物品）。ROS 2 Jazzy（Ubuntu 24.04）、Python。
+
+## 守ること
+
+- 返事は日本語で。専門用語は短く言い換える（ROS 初心者向け）
+- 変更はブランチを切って PR にする。**マージは「マージして」と言われたときだけ**
+- Jetson の Ethernet は通信用に空けておく（LiDAR などは USB）
+- コミット・ログ・コメントは日本語
+
+## 構成（rover/）
+
+| パッケージ | 中身 |
+| --- | --- |
+| trc_localization | 位置推定：EKF 2 段（odom・map）＋ navsat、KISS-ICP、`odom_to_twist`（LiDAR の跳び・IMU との食い違いを捨てる、空転率）、`imu_level_node`（坂の上でのジャイロの傾き打ち消し）、`heading_init`。シミュレーター `fake_sensors_node`（`fake_world/terrain/course/gnss/rovers/vehicle.py`） |
+| trc_perception | 障害物検出（`obstacle_detector`、動く物の追跡 `tracker.py`）、安全停止、ArUco（`aruco_math.py`、実機用 `aruco_detector_node`） |
+| trc_navigation | `local_planner`（DWA＋グリッド A*＋高さの地図 20 m）、`mission_node`（緯度経度 → ウェイポイント、順番の自動決定、マーカーをカメラで探す）、`marker_map.py` |
+| trc_drive | Jetson 側の駆動 `base_driver_node`：/cmd_vel → `/wheel/command`（左右 rad/s、0.5 s で 0）、`/wheel/state` → `/wheel/odom`。寸法は `config/drive.yaml` |
+| trc_gnss / trc_logging / trc_description / trc_bringup | GNSS アダプタ、記録、URDF、起動ファイル（`sim_test.launch.py`・`drive.launch.py`） |
+
+詳しい説明は `docs/setup-native.md`（トピックの表・シナリオの一覧・各機能の説明）。
+
+## よく使うコマンド
+
+```bash
+colcon build --symlink-install --base-paths rover && source install/setup.bash
+python3 -m pytest -q rover                                   # 単体テスト
+./scripts/run_scenarios.sh                                   # 全シナリオ（2〜3 時間）
+./scripts/run_scenarios.sh --only estop,driver_freeze        # 一部だけ
+./scripts/run_scenarios.sh --random 1-5                      # 乱数のコース（--random 3 は 1〜3 になる。1 本だけは 3-3）
+./scripts/run_scenarios.sh --random 1-4 --search             # CP1 以外はカメラで探す（本番想定）
+python3 scripts/make_sim_mission.py ~/trc2027/missions/r3s --course random:3 --search
+./scripts/sim_view.sh layout:=random course_seed:=3 slip:=0.15 mission:=$HOME/trc2027/missions/r3s/mission.yaml
+./scripts/foxglove_tunnel.sh                                 # Mac 側。ws://localhost:8765
+```
+
+結果は `~/trc2027/logs/scenarios_<日時>/`（`results.md`、`scenario_*.log`、`truth_*.csv`、向き誤差の時系列 `yaw_*.csv`）。
+
+## 開発マシン trc-dev の注意
+
+- リポジトリは `~/trc2027/trc2027-rover`。大塚さんの foxglove_bridge（ポート 8876）と混ざらないよう **`export ROS_DOMAIN_ID=28`**
+- ノードが固まるときは古い共有メモリ：`rm -f /dev/shm/fastrtps_* /dev/shm/sem.fastrtps_*`
+- `pkill -f` は自分のシェルに当たることがあるので PID で止める。長い試験は `setsid` で裏に回す
+- ROS ノードを足したら `colcon build` が要る（symlink install でも入口のスクリプトは作り直し）
+
+## いまの状態（2026-12-01）
+
+- main に PR #12〜#18 をマージ済み。直近：
+  - #16 乱数のコース・高さの地図 20 m
+  - #17 坂の上での向きのずれ対策・マーカーのカメラ探索・車体モデル
+  - #18 駆動 I/F・緊急停止
+- サンドボックスの回帰試験：決まったシナリオ 37/37、乱数のコース 1〜5、探索ありの 2〜4 は合格
+- ハード（大塚さん）：4 輪スキッドステア、goBILDA Saturn 5303 ×4（試作は Pololu 37D ×2）、RoboClaw（またはマイコン）、24 V LiFePO4、LoRa（ES920LR3）本線＋Wi-Fi。
+  緊急停止はマイコンが目標を 0 にする（Jetson は動き続ける）。車輪径 250〜300 mm、間隔・地上高は未定
+
+## 次の候補
+
+1. 設計計画書（1/8 締切）のソフト側の下書き
+2. I/F 表の叩き台（トピック名・型・単位・座標系・周期・送り手と受け手）を大塚さんに出す
+3. LoRa：地上局からの開始・停止・緊急停止、1 秒ごとの状態（少ない通信量で）。ミッションを「開始コマンドで走り出す」に
+4. ルール必須の制御履歴（時刻・位置・方位・指令、1 Hz 以上）の記録の確認
+5. マイコンとの通信ノード（通信方式が決まってから）、寸法・減速比・turn_ratio を実機に合わせる
+6. ゴールの画像から場所を推定（画像にマーカーが写っていない場合）
+
+## 分かっている課題
+
+- 領域のないゴールの探索は時間がかかる（最大 10 分以上）
+- マーカーの大きさ・カメラで読める距離は未測定（シミュレーターは 10 m と仮定）
+- 何もない台地の上では LiDAR オドメトリが跳ぶ（車輪の速さ×空転率で補う）
+- 実機 PC の時計がずれている（大塚さん側で時刻合わせ）
