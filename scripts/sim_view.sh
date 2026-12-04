@@ -119,6 +119,7 @@ if [ "$USE_FOXGLOVE" -eq 1 ]; then
   画面で見るには、Mac で:
     ./scripts/foxglove_tunnel.sh        （または ssh -N -L $PORT:localhost:$PORT trc-dev）
   → https://app.foxglove.dev で ws://localhost:$PORT に接続
+  状態・ログ・記録ファイルは http://$(hostname):8780（Tailscale 越しなら学外からも。docs/remote.md）
   止めるときは Ctrl+C
 
 EOF

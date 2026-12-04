@@ -18,7 +18,8 @@
 | trc_perception | 障害物検出（`obstacle_detector`、動く物の追跡 `tracker.py`）、安全停止、ArUco（`aruco_math.py`、実機用 `aruco_detector_node`） |
 | trc_navigation | `local_planner`（DWA＋グリッド A*＋高さの地図 20 m）、`mission_node`（緯度経度 → ウェイポイント、順番の自動決定、マーカーをカメラで探す）、`marker_map.py` |
 | trc_drive | Jetson 側の駆動 `base_driver_node`：/cmd_vel → `/wheel/command`（左右 rad/s、0.5 s で 0）、`/wheel/state` → `/wheel/odom`。寸法は `config/drive.yaml` |
-| trc_gnss / trc_logging / trc_description / trc_bringup | GNSS アダプタ、記録、URDF、起動ファイル（`sim_test.launch.py`・`drive.launch.py`） |
+| trc_logging | 制御履歴の CSV（`control_history_node`）、遠隔モニタ `monitor_web_node`（ポート 8780、状態・/rosout・記録ファイルをブラウザで。localhost と Tailscale だけ許可） |
+| trc_gnss / trc_description / trc_bringup | GNSS アダプタ、URDF、起動ファイル（`sim_test.launch.py`・`drive.launch.py`・実機の遠隔表示 `monitor.launch.py`） |
 
 詳しい説明は `docs/setup-native.md`（トピックの表・シナリオの一覧・各機能の説明）。
 
@@ -34,6 +35,7 @@ python3 -m pytest -q rover                                   # 単体テスト
 python3 scripts/make_sim_mission.py ~/trc2027/missions/r3s --course random:3 --search
 ./scripts/sim_view.sh layout:=random course_seed:=3 slip:=0.15 mission:=$HOME/trc2027/missions/r3s/mission.yaml
 ./scripts/foxglove_tunnel.sh                                 # Mac 側。ws://localhost:8765（VS Code の Remote-SSH なら自動転送されるので不要）
+# 遠隔モニタ：Mac のブラウザで http://trc-dev:8780（Tailscale 越し、学外からも。docs/remote.md）
 cat ~/trc2027/logs/nightly/latest.md                         # 夜間の回帰試験の結果（自動化は docs/automation.md）
 ```
 

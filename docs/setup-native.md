@@ -205,6 +205,8 @@ Mac のブラウザで [Foxglove](https://app.foxglove.dev)（無料アカウン
 
 画面が不要なときは `foxglove:=false` で bridge を起動しません。
 
+状態・ログ・記録ファイルをブラウザで見る遠隔モニタ（http://trc-dev:8780）も一緒に起動します。学外から見るときや実機での使い方は [remote.md](remote.md)。
+
 ### 障害物を見つけて止まる
 
 `sim_test` は障害物検出（`obstacle_detector_node`）と安全停止（`safety_stop_node`）も起動します。

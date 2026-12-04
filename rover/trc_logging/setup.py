@@ -14,12 +14,13 @@ setup(
     zip_safe=True,
     maintainer='Ryo Shimano',
     maintainer_email='richiesss@users.noreply.github.com',
-    description='大会提出用の制御履歴を CSV に記録する',
+    description='大会提出用の制御履歴を CSV に記録する。遠隔モニタ（ブラウザで状態・ログ・記録ファイルを見る）',
     license='Apache-2.0',
     extras_require={'test': ['pytest']},
     entry_points={
         'console_scripts': [
             'control_history_node = trc_logging.control_history_node:main',
+            'monitor_web_node = trc_logging.monitor_web_node:main',
         ],
     },
 )

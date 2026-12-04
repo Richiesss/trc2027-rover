@@ -3,7 +3,7 @@
 <package format="3">
   <name>trc_logging</name>
   <version>0.1.0</version>
-  <description>大会提出用の制御履歴（時刻・位置・方位・制御指令）を CSV に記録する</description>
+  <description>大会提出用の制御履歴（時刻・位置・方位・制御指令）を CSV に記録する。遠隔モニタ（ブラウザで状態・ログ・記録ファイルを見る）</description>
   <maintainer email="richiesss@users.noreply.github.com">Ryo Shimano</maintainer>
   <license>Apache-2.0</license>
 

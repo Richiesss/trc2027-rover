@@ -27,6 +27,7 @@
 画面で見る（foxglove:=true、既定）:
   foxglove_bridge（WebSocket、ポート 8765）を起動する。Mac のブラウザで Foxglove を開いてつなぐ
   （手順は docs/setup-native.md の「シミュレーションを画面で見る」）
+  遠隔モニタ（monitor_web_node、ポート 8780）も起動する。ブラウザで http://trc-dev:8780（docs/remote.md）
   表示用に次のトピックも出す:
     /fake/world          仮想フィールド全体（map 座標）
     /fake/truth_path     本当の道筋
@@ -63,6 +64,9 @@ def generate_launch_description():
         DeclareLaunchArgument('foxglove', default_value='true',
                               description='true で foxglove_bridge を起動し、ブラウザで表示できるようにする'),
         DeclareLaunchArgument('foxglove_port', default_value='8765'),
+        DeclareLaunchArgument('monitor', default_value=LaunchConfiguration('foxglove'),
+                              description='true で遠隔モニタ（ブラウザで状態・ログ・記録ファイル、ポート 8780）を起動する。'
+                                          '既定は foxglove と同じ'),
         DeclareLaunchArgument('obstacles', default_value='true',
                               description='true で障害物検出を起動する'),
         DeclareLaunchArgument('obstacle_ahead', default_value='-1.0',
@@ -155,6 +159,10 @@ def generate_launch_description():
             package='foxglove_bridge', executable='foxglove_bridge', name='foxglove_bridge',
             parameters=[{'port': LaunchConfiguration('foxglove_port'), 'address': '0.0.0.0'}],
             condition=IfCondition(LaunchConfiguration('foxglove')),
+        ),
+        Node(
+            package='trc_logging', executable='monitor_web_node', name='monitor_web',
+            condition=IfCondition(LaunchConfiguration('monitor')),
         ),
         # TF（取付位置）と KISS-ICP がそろってから、にせのセンサを動かし始める
         TimerAction(period=3.0, actions=[
