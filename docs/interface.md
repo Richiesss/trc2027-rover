@@ -214,5 +214,41 @@ ROS 側では、LoRa 通信ノードが `/mission/command` を出し、状態は
 7. カメラの機種（解像度・画角）と、本番のマーカーの大きさ
 8. GNSS の出力周期
 9. 実機 PC の時計合わせの方法、実機の `ROS_DOMAIN_ID`
-10. LoRa の緊急停止の経路（マイコン直結か Jetson 経由か）
+10. LoRa の緊急停止の経路（マイコン直結か Jetson 経由か）→ 11 章のとおり LoRa はマイコンと同じ基板なので、マイコン直結にしたい
 11. ワークスペースのそろえ方（vcstool の `.repos` でよいか、フォルダ構造）
+12. 11 章のハード担当の設計資料との食い違い（11.2 の表）
+
+## 11. ハード担当の設計資料との突き合わせ
+
+ハード担当の設計資料（[TRC2027_Doc](https://github.com/tikutikuwa/TRC2027_Doc)、8e9193c 時点）と、この表を比べた結果。
+ソフト側の案は 🔶。決まったら両方の文書を直す。
+
+### 11.1 そろっているところ
+
+- `/gnss/best`（NavSatFix、有効な測位すべて）：名前・中身とも同じ
+- `/unilidar/cloud`・`/unilidar/imu`（ドライバの既定）、センサーは USB でつなぐ
+- 駆動指令の選択は Jetson、マイコンが RoboClaw を動かす
+
+### 11.2 食い違い（確認したいこと）
+
+| # | 項目 | 設計資料の案 | この表（いまのコード） | ソフト側の案 🔶 |
+| --- | --- | --- | --- | --- |
+| 1 | 速度指令 → 車輪の速さの変換 | MCU ブリッジ（Jetson 側のマイコン通信ノード）が `/cmd_vel` を受け取る。変換をどこでするかは未定 | `base_driver` が `/wheel/command`（左右の車輪の軸 [rad/s]）に変換（5 章） | **変換は Jetson（`base_driver`）に残す**。寸法は `drive.yaml` で一元管理でき、シミュレーターでも試せる。MCU ブリッジは `/wheel/command` を受け取ってマイコンに渡すだけにする |
+| 2 | 車輪オドメトリ | MCU ブリッジが `/wheel/odometry`（nav_msgs/Odometry）を出す | マイコン通信が `/wheel/state`（各輪の累積角・速さ・電流）を出し、`base_driver` が `/wheel/odom` を出す | 1 と同じ理由で、マイコン側は生の値（`/wheel/state`）だけにする |
+| 3 | `/cmd_vel` の型 | `geometry_msgs/TwistStamped` | `geometry_msgs/Twist` | **TwistStamped に合わせる**（ソフト側で直す。Jazzy の標準に近い） |
+| 4 | 手動操作（テレオペ）と運転モード | `/joy` → `/cmd_vel_teleop`、`/drive/mode`（`AUTO`／`TELEOP`／`STOP`、`trc_msgs/DriveMode` 案）、`/cmd_vel_auto` → 駆動指令の選択 → `/cmd_vel` | テレオペなし。`/cmd_vel_nav` → 安全停止 → `/cmd_vel`、運転の種類は `/control_mode` 案 | 取り入れる。経路計画 → `/cmd_vel_nav` → 安全停止 → `/cmd_vel_auto` → 駆動指令の選択 → `/cmd_vel`。`/control_mode` は `/drive/mode` に一本化。ゲームパッドの途絶の判定時間・復帰手順は要相談 |
+| 5 | GNSS の測位の種類 | `/diagnostics`（DiagnosticArray：接続状態・測位モード・CLAS の使用）、`/gnss/velocity`（Vector3Stamped、ENU [m/s]） | `/gnss/quality`（UInt8、GGA の Fix quality）を依頼（4 章） | `/diagnostics` は文字列で読みにくいので、`/gnss/quality` も出してほしい（無理ならソフト側で `/diagnostics` から作る）。`/gnss/velocity` は使うか検討 |
+| 6 | 外付けジャイロ | `/gyro/imu`（sensor_msgs/Imu、TM210-G/GP 候補。ヨー角と `angular_velocity.z`、加速度は未計測で `covariance[0] = -1`） | なし（L2 の中の IMU だけ） | 取り入れる。位置推定とシミュレーターに足す。frame_id・周期・取付の向き（8 章）を教えてほしい |
+| 7 | 地上局に送る状態 | `/telemetry/state`（独自型 `trc_msgs/RoverState`）、位置は `/localization/pose`（PoseWithCovarianceStamped） | `/rover/status`（案）、位置は `/odometry/global`・`/gps/filtered` | 名前は `/telemetry/state` に合わせる。型は独自メッセージのパッケージ `trc_msgs` を作って決める（中身は 9 章の項目）。`/localization/pose` は増やさず `/odometry/global` を使いたい |
+| 8 | カメラ画像 | `/camera/image_raw` | `/camera/image` | `/camera/image_raw` に合わせる（ソフト側で直す） |
+| 9 | 車輪の速さの単位・周期・途絶時の扱い | 未定 | 5 章（車輪の軸 [rad/s]、20 Hz、途絶 0.3 秒で停止 🔶） | 5 章の案で決めてほしい |
+| 10 | バッテリー・緊急停止・異常 | 項目なし | `/drive/battery`・`/estop/active`・`/drive/fault`（5 章） | マイコン（STM32）から出してほしい |
+
+### 11.3 設計資料で分かったこと（この表に反映する予定）
+
+- マイコンは STM32F411CEU6。RoboClaw 2x15A 2 台を 1 本の UART（Packet Serial、Multi-Unit Mode、アドレス 0x80・0x81）でつなぐ。→ 6 章の「マイコンを挟む」で進める。Jetson ⇄ STM32 の通信方式は未定のまま
+- **LoRa は STM32 と同じ基板**。→ 地上局からの緊急停止はマイコンが直接止められる（9 章の決めたいことの答え）
+- モーターは ServoCity 5303（188:1）×4。→ 運転電圧での無負荷回転数を教えてほしい（8 章の最高速度を計算し直す）
+- 車輪とモーターの対応（図の番号と車体上の位置）は未定。→ `/wheel/state` の `name` を決めるときに合わせる
+- USB は 6 口要るが Jetson は 5 口。→ ハブか接続方式の見直し（ハード側）
+- バッテリーは設計資料では未定（ソフト側は 24 V LiFePO4 と聞いている）。→ 確認したい
