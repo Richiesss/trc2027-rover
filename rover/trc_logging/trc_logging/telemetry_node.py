@@ -32,10 +32,24 @@ from sensor_msgs.msg import BatteryState, Imu, NavSatFix
 from std_msgs.msg import Bool, String, UInt8
 from trc_msgs.msg import DriveMode, RoverState
 
-from trc_localization.gnss_status import find_receiver_status
-
 NAN = float('nan')
 LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+
+
+def find_receiver_status(array):
+    """gnss_fix の診断（/diagnostics）から、値に fix_mode がある受信機の診断を探して
+    {'fix_mode': ..., 'level': <重大度>} を返す（なければ None）。
+
+    ほかの機能のファイルを import しないよう、ここで読む（トピックの中身だけが約束）。
+    """
+    for st in array.status:
+        values = {kv.key: kv.value for kv in st.values}
+        if 'fix_mode' in values:
+            level = st.level
+            if isinstance(level, (bytes, bytearray)):
+                level = level[0] if level else 0
+            return {'fix_mode': values['fix_mode'], 'level': int(level)}
+    return None
 
 
 def yaw_from_quaternion(q) -> float:
