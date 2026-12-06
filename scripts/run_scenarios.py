@@ -138,7 +138,7 @@ HALF_LENGTH = 0.6                   # 機体の長さ 1.2 m（規定の上限）
 HALF_WIDTH = 0.4                    # 機体の幅 0.8 m の半分（この距離より近い低い物は、車体の下を通った）
 
 NODE_PATTERN = ('ekf_node|navsat_transform_node|kiss_icp_node|robot_state_publisher|foxglove_bridge|'
-                'trc_(localization|logging|gnss|perception|navigation)/lib|ros2 launch trc_bringup')
+                'trc_(localization|logging|gnss|perception|navigation|drive)/lib|ros2 launch trc_bringup')
 
 
 def stop_leftovers():
@@ -369,11 +369,11 @@ class Monitor:
         return best
 
 
-def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float):
+def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float, extra_args=()):
     import rclpy
     stop_leftovers()
     args = ['ros2', 'launch', 'trc_bringup', 'sim_test.launch.py', 'foxglove:=false',
-            f'waypoints:={sc.waypoints}'] + [f'{k}:={v}' for k, v in sc.args.items()]
+            f'waypoints:={sc.waypoints}'] + [f'{k}:={v}' for k, v in sc.args.items()] + list(extra_args)
     if sc.course:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from make_sim_mission import write_sim_mission
@@ -561,6 +561,8 @@ def main():
     ap.add_argument('--random', default='',
                     help='乱数のコース（fake_course.py）を回す。"10"（1〜10 番）、"3-7"、"1,4,9" のように番号を書く。'
                          '--only と一緒に使うと両方回す')
+    ap.add_argument('--launch-arg', action='append', default=[], metavar='名前:=値',
+                    help='全シナリオの sim_test.launch.py に足す引数（何度でも書ける）。例 --launch-arg yaw_rate_source:=gyro')
     ap.add_argument('--search', action='store_true',
                     help='--random のコースを、本番と同じく CP1 以外のマーカーとゴールをカメラで探して回る')
     a = ap.parse_args()
@@ -591,7 +593,7 @@ def main():
     try:
         for i, sc in enumerate(chosen, 1):
             print(f'[{i}/{len(chosen)}] {sc.name}: {sc.desc} ...', flush=True)
-            r = run_one(node, sc, log_dir, a.timeout_scale)
+            r = run_one(node, sc, log_dir, a.timeout_scale, a.launch_arg)
             rows.append(r)
             print(f'    → {r["result"]}  到着 {r["time_s"] or "-"} s  最接近 {r["clearance_m"]} m  '
                   f'位置誤差 平均 {r["pos_err_mean_m"]} / 最大 {r["pos_err_max_m"]} m  '

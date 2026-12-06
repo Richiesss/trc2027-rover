@@ -6,6 +6,7 @@ bag の再生:  ros2 launch trc_bringup localization.launch.py use_sim_time:=tru
 
 LiDAR オドメトリ（KISS-ICP など）は別に起動し、出力トピックを lidar_odom_topic に渡す。
 大会本番や試験走行では log_history:=true で制御履歴（CSV）も記録する。
+車体状態の集約（telemetry_node → /telemetry/state、1 Hz）も起動する（地上局へ送る元）。
 """
 
 from launch import LaunchDescription
@@ -23,6 +24,8 @@ def generate_launch_description():
         DeclareLaunchArgument('lidar_odom_topic', default_value='/lidar/odom'),
         DeclareLaunchArgument('log_history', default_value='false',
                               description='true で制御履歴を ~/trc2027/logs に記録する'),
+        DeclareLaunchArgument('yaw_rate_source', default_value='imu',
+                              description='向きの変わる速さの元: imu（L2 内蔵 IMU）/ gyro（外付けジャイロ /gyro/imu）'),
         DeclareLaunchArgument('history_rate', default_value='2.0',
                               description='制御履歴の記録頻度 [Hz]（規定は 1 Hz 以上）'),
 
@@ -35,7 +38,12 @@ def generate_launch_description():
             launch_arguments={
                 'use_sim_time': use_sim_time,
                 'lidar_odom_topic': LaunchConfiguration('lidar_odom_topic'),
+                'yaw_rate_source': LaunchConfiguration('yaw_rate_source'),
             }.items(),
+        ),
+        Node(
+            package='trc_logging', executable='telemetry_node', name='telemetry',
+            parameters=[{'use_sim_time': use_sim_time}],
         ),
         Node(
             package='trc_logging', executable='control_history_node', name='control_history',

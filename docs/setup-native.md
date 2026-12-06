@@ -21,9 +21,10 @@ L2 ─► unilidar_sdk2 ─► /unilidar/cloud, /unilidar/imu
                               ▼
                     LiDARオドメトリ（KISS-ICP など）─► /lidar/odom ─┐
                                                                     ▼
-simpleRTK2B ─► gnss_fix ─► /gnss, /gnss/fix, /gnss/clas ─► gnss_adapter ─► /gnss/checked ─► heading_init ─► navsat_transform ─► ekf_map ─► /odometry/global
+simpleRTK2B ─► gnss_fix ─► /gnss/best, /diagnostics ─► gnss_adapter ─► /gnss/checked ─► heading_init ─► navsat_transform ─► ekf_map ─► /odometry/global
                                                                     ▲                      （map 座標の位置）
                                          /unilidar/imu ─► ekf_odom ─┘ ─► /odometry/local
+（/unilidar/imu の代わりに外付けジャイロ /gyro/imu も使える：yaw_rate_source:=gyro）
 ```
 
 ## 1. ROS 2 と道具の確認（初回のみ）
@@ -215,7 +216,10 @@ scripted_driver（決まった道筋：直進 12 秒 → 左に曲がり続け�
    │ /cmd_vel_nav
    ▼
 safety_stop ◀── /obstacles/stop ── obstacle_detector ◀── /unilidar/cloud
-   │ /cmd_vel（前方に障害物があれば前進を 0 に。回転・後退は通す）
+   │ /cmd_vel_auto（前方に障害物があれば前進を 0 に。回転・後退は通す）
+   ▼
+cmd_selector（駆動指令の選択。走行モードが AUTO なら通す）
+   │ /cmd_vel
    ▼
 fake_sensors（にせのローバー）
 ```
@@ -248,7 +252,7 @@ fake_sensors（にせのローバー）
 
 安全停止は、障害物の情報が 0.5 秒以上来ないときも前進を止めます（障害物検出が落ちたときに走り続けないように）。
 
-> 実機では、走行制御が `/cmd_vel_nav` に指令を出し、`perception.launch.py safety:=true` で `/cmd_vel`（モータ）へ渡す構成を想定しています。モータ側の担当と、トピック名を合わせること。
+> 実機でも同じ流れです（経路計画 → `/cmd_vel_nav` → 安全停止 → `/cmd_vel_auto` → 駆動指令の選択 → `/cmd_vel`）。駆動指令の選択は `command.launch.py` で起動します（下の「駆動指令の選択と手動操作」）。
 > 取付位置（URDF）が合っていないと地面が傾いて見えて誤検出が増えます。本番の砂山や段差でしきい値（`height_threshold`、`max_slope`）の調整も必要です。
 
 ### 障害物をよけて目標へ向かう
@@ -588,8 +592,8 @@ python3 scripts/make_sim_mission.py ~/trc2027/missions/r3s --course random:3 --s
 ./scripts/sim_view.sh layout:=random course_seed:=3 slip:=0.15 mission:=$HOME/trc2027/missions/r3s/mission.yaml
 ./scripts/run_scenarios.sh --only trc_search            # 本番想定のコースで探す
 ./scripts/run_scenarios.sh --random 1-5 --search        # 乱数のコースで探す
-# 実機（カメラのドライバが image と camera_info を出している状態で）
-ros2 run trc_perception aruco_detector_node --ros-args -p marker_size:=0.15 -r image:=/camera/image_raw -r camera_info:=/camera/camera_info
+# 実機（カメラのドライバが /camera/image_raw と /camera/camera_info を出している状態で）
+ros2 run trc_perception aruco_detector_node --ros-args -p marker_size:=0.15
 ```
 
 Foxglove では `/mission/markers` に、見つけたマーカー（緑の柱と ID）と探す地点が出ます。
@@ -602,12 +606,13 @@ Foxglove では `/mission/markers` に、見つけたマーカー（緑の柱と
 
 #### 駆動系（Jetson ↔ マイコン）とシミュレーター
 
-大塚さんと決めた分担に合わせて、Jetson 側の駆動ノード（`trc_drive/base_driver_node`）を作りました。
+ハード担当と決めた分担に合わせて、Jetson 側の駆動ノード（`trc_drive/base_driver_node`）を作りました。
+ハード担当の設計資料の「MCU ブリッジ」の Jetson 側の半分にあたります（`/cmd_vel` を受けて `/wheel/odometry` を出す）。
 シミュレーターは、マイコンの代わりをします（`drive:=wheels`、既定。これまでどおり /cmd_vel で直接動くのは `drive:=cmd_vel`）。
 
 ```
-local_planner → /cmd_vel_nav → safety_stop → /cmd_vel → base_driver（Jetson）→ /wheel/command → マイコン
-                                                        ↑ /wheel/odom         ← /wheel/state ←（各輪のエンコーダ・電流）
+local_planner → /cmd_vel_nav → safety_stop → /cmd_vel_auto → cmd_selector → /cmd_vel → base_driver（Jetson）→ /wheel/command → マイコン
+                                                                               ↑ /wheel/odometry ← /wheel/state ←（各輪のエンコーダ・電流）
                                                                               ← /drive/battery（電源電圧）
                                                                               ← /estop/active（緊急停止中か）
 ```
@@ -618,12 +623,12 @@ local_planner → /cmd_vel_nav → safety_stop → /cmd_vel → base_driver（Je
 | `/wheel/state` | sensor_msgs/JointState | マイコン → Jetson | name `[front_left, rear_left, front_right, rear_right]`、position [rad]・velocity [rad/s]・effort [A] |
 | `/drive/battery` | sensor_msgs/BatteryState | マイコン → Jetson | voltage [V] |
 | `/estop/active` | std_msgs/Bool | マイコン → Jetson | 緊急停止中か（変わったときと 1 秒ごと） |
-| `/wheel/odom` | nav_msgs/Odometry | Jetson | 車輪の回転から求めた速さ（twist だけ） |
+| `/wheel/odometry` | nav_msgs/Odometry | Jetson | 車輪の回転から求めた速さ（twist だけ） |
 | `/wheel/slip` | std_msgs/Float64 | Jetson | 空転の割合（1 − LiDAR オドメトリの速さ / 車輪の速さ） |
 
 - **左右の車輪の速さ**：`vl = v − w·B·k/2`、`vr = v + w·B·k/2`（B：左右の間隔、k：回りにくさ）。寸法は `trc_drive/config/drive.yaml`（決まったら合わせる）。
   k は実機で、その場で 1 回転する指令を出して実際に回った角度から求める
-- **止める仕組み**：Jetson は /cmd_vel が 0.5 秒来なければ 0 を送る。マイコン（シミュレーターの代わり）は 0.3 秒指令が来なければ止める（Jetson が固まったとき）
+- **止める仕組み**：駆動指令の選択は、選んだ指令が 0.5 秒来なければゼロ速度を出す。base_driver も /cmd_vel が 0.5 秒来なければ 0 を送る。マイコン（シミュレーターの代わり）は 0.3 秒指令が来なければ止める（Jetson が固まったとき）
 - **緊急停止**：マイコンが目標を 0 にし、`/estop/active` を返す。Jetson は動き続け、経路計画（`local_planner`）は止まって待ち、
   はまった判定・抜け道探しをしない。ミッション（`mission_node`）は探す時間を数えない（競技の残り時間は数える）
 - **車輪オドメトリ**：`odom_to_twist` が、LiDAR オドメトリが使えない間（何もない台地の上など）に出す速さを、
@@ -639,6 +644,42 @@ local_planner → /cmd_vel_nav → safety_stop → /cmd_vel → base_driver（Je
 ros2 launch trc_bringup sim_test.launch.py estop:="20:15"        # 緊急停止を試す
 ros2 launch trc_bringup sim_test.launch.py driver_freeze:=25.0   # Jetson が固まったつもり
 ros2 topic echo /wheel/state                                     # 各輪のエンコーダ・回転の速さ・電流
+```
+
+#### 駆動指令の選択と手動操作（テレオペ）
+
+ハード担当の設計資料（「テレオペと駆動指令」）に合わせた構成です。`/cmd_vel` を出すのは駆動指令の選択（`cmd_selector_node`）だけです。
+
+```
+ゲームパッド /joy ─▶ teleop_twist_joy ─▶ /cmd_vel_teleop ─┐
+             └────▶ drive_mode（走行モード管理）─▶ /drive/mode（AUTO / TELEOP / STOP）─┤
+安全停止 ─▶ /cmd_vel_auto ─────────────────────────────────────────────────────────────┼▶ cmd_selector ─▶ /cmd_vel
+```
+
+```bash
+ros2 launch trc_bringup command.launch.py                                   # 実機：STOP で始める
+ros2 topic pub --once /drive/mode_request std_msgs/msg/String "{data: auto}"  # ほかのターミナルから切り替える
+ros2 topic echo /drive/mode
+```
+
+| 決まり | 中身 |
+| --- | --- |
+| モードの切り替え | ゲームパッドのボタンを押した瞬間（STOP のボタンが優先）、または `/drive/mode_request`（auto / teleop / stop） |
+| 手動操作 | イネーブルボタン（LB）を押している間だけ動く。スティックの番号・最高速度は `trc_drive/config/teleop.yaml` |
+| ゲームパッドの途絶 | TELEOP 中に `/joy` が 0.5 秒来なければ STOP。戻すときはボタンを押し直す（勝手に走り出さない） |
+| 選んだ指令が来ない | 0.5 秒来なければゼロ速度（STOP のときも 10 Hz でゼロ速度を出し続ける） |
+| シミュレーター | `sim_test` は `initial_mode:=auto`、ゲームパッドなしで起動する |
+
+> ゲームパッドの機種は未定なので、ボタン・軸の番号は仮の値（Xbox 系）。`ros2 topic echo /joy` で確かめて合わせる。
+> 受信機によっては、無線が切れても最後の入力を出し続けるので、実機で途絶の判定を確かめる。
+
+#### 地上局へ送る状態（テレメトリ）
+
+`telemetry_node`（`localization.launch.py` が起動）が、推定位置・向き・走行モード・GNSS の診断・ミッションの状態・電源電圧・緊急停止を
+`/telemetry/state`（`trc_msgs/RoverState`、1 Hz）にまとめます。LoRa（STM32 経由）と Wi-Fi の送信ノードはこれを購読します（どちらも未作成）。
+
+```bash
+ros2 topic echo /telemetry/state
 ```
 
 #### 車体の動き（シミュレーター）
@@ -688,15 +729,16 @@ ros2 launch trc_bringup sensors.launch.py gnss_port:=/dev/ttyACM0  # ポート�
 ros2 topic echo /gnss/best --once                                   # gnss_fix の出力（有効な測位）
 ```
 
-gnss_fix は測位の状態でトピックを分けて出します（`/gnss` = RTK Fix 以外、`/gnss/fix` = RTK Fix、`/gnss/clas` = CLAS で RTK Fix、`/gnss/best` = 有効なものすべて）。
-位置推定は `gnss_adapter_node`（localization.launch.py が起動）を通して使います。
+gnss_fix は測位の状態でトピックを分けても出します（`/gnss` = RTK Fix 以外、`/gnss/fix` = RTK Fix、`/gnss/clas` = CLAS で RTK Fix）が、
+ハード担当の設計資料の方針どおり、位置推定は **`/gnss/best`（有効な測位すべて）と `/diagnostics`（受信機の診断）だけ**を読みます。
+`gnss_adapter_node`（localization.launch.py が起動）を通して使います。
 
 | gnss_adapter_node がすること | 理由 |
 | --- | --- |
 | 精度（共分散）が不明・0 のときは、RTK Fix 5 cm / Float 50 cm / DGPS 1.5 m / 単独 3 m とみなす | 0 のまま EKF に入れると「完全に正確」と扱われる。向きの初期化が単独測位を RTK と取り違える |
 | 精度が 1 cm より小さければ 1 cm にする | 受信機が楽観的すぎるときの保険 |
 | `frame_id` を `gnss_link` にそろえる | URDF のアンテナの取付位置を使うため（gnss_fix の既定は `gps_link`） |
-| どのトピックに届いたかから `/gnss/quality` を作る（4 RTK Fix / 5 Float / 2 DGPS / 1 単独 / 0 未測位） | 制御履歴（CSV）の `gnss_quality` 列 |
+| `/gnss/best` の status と診断の `fix_mode` から `/gnss/quality` を作る（4 RTK Fix / 5 Float / 2 DGPS / 1 単独 / 0 未測位）。RTK は Fix も Float も status が同じなので、`fix_mode`（`rtk_fixed`・`clas_fixed`）で分ける。診断が 3 秒来なければ控えめに Float | 経路計画（RTK Fix のときだけ速く走る）、制御履歴（CSV）の `gnss_quality` 列、地上局 |
 
 ```bash
 ros2 launch trc_bringup localization.launch.py   # 別のターミナルで
@@ -764,9 +806,9 @@ ros2 launch trc_bringup localization.launch.py log_history:=true history_rate:=5
 | `heading_deg` | 方位（北が 0 度、時計回り）。向きが決まる前は空欄 |
 | `speed_mps` | 速さ |
 | `gnss_quality` | RTK の状態（4 = Fix） |
-| `cmd_linear` / `cmd_angular` | 制御指令（`/cmd_vel`） |
+| `cmd_linear` / `cmd_angular` | 制御指令（`/cmd_vel`、駆動指令の選択が選んだ最終の指令） |
 | `cmd_age_sec` | 最後に制御指令を受け取ってからの時間 |
-| `control_mode` | 運転の種類（`/control_mode` に送られた文字列。auto / command / remote など） |
+| `control_mode` | 走行モード（`/drive/mode`：auto / teleop / stop） |
 
 - 1行ごとにファイルに書き出すので、途中で電源が落ちても、それまでの記録は残ります。
 - データが来ていない項目は空欄になります（センサが止まっていた時間が後から分かる）。

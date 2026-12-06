@@ -9,8 +9,8 @@
   /odometry/global  nav_msgs/Odometry      map 座標の位置と速さ
   /heading/imu      sensor_msgs/Imu        ENU 基準の向き（heading_init の出力）
   /gnss/quality     std_msgs/UInt8         RTK の状態
-  /cmd_vel          geometry_msgs/Twist    制御指令
-  /control_mode     std_msgs/String        運転の種類（任意）
+  /cmd_vel          geometry_msgs/TwistStamped  制御指令（駆動指令の選択が選んだ最終の指令）
+  /drive/mode       trc_msgs/DriveMode     走行モード（AUTO / TELEOP / STOP）
   /mission/status   std_msgs/String        ミッションの状態（mission_node が出す。任意）
 出力:
   ~/trc2027/logs/control_history_YYYYmmdd_HHMMSS.csv（1行ごとに書き出すので、電源が落ちても残る）
@@ -24,12 +24,13 @@ from datetime import datetime
 import rclpy
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.executors import ExternalShutdownException
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import Imu, NavSatFix
 from std_msgs.msg import String, UInt8
+from trc_msgs.msg import DriveMode
 
 from trc_logging import history
 
@@ -60,8 +61,9 @@ class ControlHistoryNode(Node):
         self.create_subscription(Odometry, '/odometry/global', self.on_odom, 10)
         self.create_subscription(Imu, '/heading/imu', self.on_heading, 10)
         self.create_subscription(UInt8, '/gnss/quality', self.on_quality, 10)
-        self.create_subscription(Twist, cmd_topic, self.on_cmd, 10)
-        self.create_subscription(String, '/control_mode', self.on_mode, 10)
+        self.create_subscription(TwistStamped, cmd_topic, self.on_cmd, 10)
+        self.create_subscription(DriveMode, '/drive/mode', self.on_mode,
+                                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.mission = None
         self.create_subscription(String, '/mission/status', self.on_mission,
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -90,11 +92,11 @@ class ControlHistoryNode(Node):
         self.quality = msg.data
 
     def on_cmd(self, msg):
-        self.cmd = msg
+        self.cmd = msg.twist
         self.cmd_time = self.get_clock().now()
 
     def on_mode(self, msg):
-        self.mode = msg.data
+        self.mode = history.drive_mode_name(msg.mode)
 
     def on_mission(self, msg):
         self.mission = msg.data

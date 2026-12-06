@@ -2,7 +2,10 @@ import math
 
 from sensor_msgs.msg import NavSatFix, NavSatStatus
 
-from trc_localization.gnss_adapter_node import checked_covariance, quality_of
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
+
+from trc_localization.gnss_adapter_node import checked_covariance
+from trc_localization.gnss_status import find_receiver_status, quality_of
 
 
 def fix(status, cov=None, kind=NavSatFix.COVARIANCE_TYPE_UNKNOWN):
@@ -14,14 +17,27 @@ def fix(status, cov=None, kind=NavSatFix.COVARIANCE_TYPE_UNKNOWN):
     return m
 
 
-def test_quality_routes():
+def test_quality_from_fix_mode():
     S = NavSatStatus
-    assert quality_of('fix', S.STATUS_GBAS_FIX) == 4
-    assert quality_of('clas', S.STATUS_GBAS_FIX) == 4
-    assert quality_of('gnss', S.STATUS_GBAS_FIX) == 5        # RTK FLOAT
+    assert quality_of('rtk_fixed', S.STATUS_GBAS_FIX) == 4
+    assert quality_of('clas_fixed', S.STATUS_GBAS_FIX) == 4
+    assert quality_of('rtk_float', S.STATUS_GBAS_FIX) == 5
+    assert quality_of(None, S.STATUS_GBAS_FIX) == 5           # 診断が来ていなければ控えめに Float
+    assert quality_of('rtk_fixed', S.STATUS_FIX) == 1         # 診断が古く、もう単独測位に落ちている
     assert quality_of('gnss', S.STATUS_SBAS_FIX) == 2
     assert quality_of('gnss', S.STATUS_FIX) == 1
     assert quality_of('gnss', S.STATUS_NO_FIX) == 0
+    assert quality_of('no_fix', S.STATUS_FIX) == 0
+
+
+def test_find_receiver_status():
+    other = DiagnosticStatus(name='other: cpu', values=[KeyValue(key='load', value='0.5')])
+    gnss = DiagnosticStatus(name='gnss_fix: /gnss_fix/receiver', level=DiagnosticStatus.WARN,
+                            values=[KeyValue(key='connected', value='True'),
+                                    KeyValue(key='fix_mode', value='clas_fixed')])
+    found = find_receiver_status(DiagnosticArray(status=[other, gnss]))
+    assert found['fix_mode'] == 'clas_fixed' and found['level'] == 1 and found['connected'] == 'True'
+    assert find_receiver_status(DiagnosticArray(status=[other])) is None
 
 
 def test_unknown_covariance_is_filled():

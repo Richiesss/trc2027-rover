@@ -7,11 +7,15 @@
   /unilidar/cloud sensor_msgs/PointCloud2 にせの点群（publish_cloud:=true のとき）。
                                           支柱・岩・砂山を置いた仮想フィールドを、ローバーから見た点群。
                                           KISS-ICP などの LiDAR オドメトリに入力して試せる
-  /unilidar/imu   sensor_msgs/Imu        回転の速さだけ
+  /unilidar/imu   sensor_msgs/Imu        回転の速さ（3 軸）と加速度（重力の向き）
+  /gyro/imu       sensor_msgs/Imu        外付けジャイロ（TM210 の想定）。車体の上向きの軸まわりの回転の速さと、
+                                         それを積み上げた相対的な向き（起動時が 0、ずれていく）。加速度は出さない
   /gnss/clas      sensor_msgs/NavSatFix  CLAS で Fix のとき（gnss_route:=clas、既定）。大塚さんの gnss_fix と同じ分け方
   /gnss/fix       sensor_msgs/NavSatFix  RTK（基地局）で Fix のとき（gnss_route:=rtk）
   /gnss           sensor_msgs/NavSatFix  Fix 以外（Float・単独測位・未測位）
-  /gnss/best      sensor_msgs/NavSatFix  有効な測位すべて
+  /gnss/best      sensor_msgs/NavSatFix  有効な測位すべて（位置推定はこれを使う）
+  /diagnostics    diagnostic_msgs/DiagnosticArray  受信機の状態（1 Hz）。gnss_fix と同じく fix_mode
+                  （no_fix / gnss / rtk_float / rtk_fixed / clas_fixed）で RTK Fix と Float を分ける
   frame_id は実物の gnss_fix の既定と同じ gps_link（gnss_adapter が gnss_link に直す）
 
   Fix のときの誤差（gnss_noise:=real、既定。fake_gnss.py）は、実物を止めたまま記録したデータに合わせ、
@@ -37,7 +41,7 @@
   出発時刻は、このローバーが最初に動き出してからの秒数。点群に映り、/fake/robot に箱を出す。
   /fake/rover_distance（std_msgs/Float64）に、いちばん近いローバーまでの中心どうしの距離を出す（10 Hz）。
 
-drive_mode:=cmd_vel のときは /cmd_vel（geometry_msgs/Twist）の速度指令どおりに動く。
+drive_mode:=cmd_vel のときは /cmd_vel（geometry_msgs/TwistStamped）の速度指令どおりに動く。
 
 あわせて /fake/truth（NavSatFix）に本当の位置を出すので、
 /gps/filtered（推定位置を緯度経度に戻したもの）と比べれば、推定の良し悪しが分かる。
@@ -48,7 +52,8 @@ import random
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import PoseStamped, Twist
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
+from geometry_msgs.msg import PoseStamped, TwistStamped
 from nav_msgs.msg import Odometry, Path
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.qos import DurabilityPolicy, QoSProfile
@@ -148,6 +153,11 @@ class FakeSensors(Node):
         self.lidar_drops = parse_events(self.declare_parameter('lidar_drop', '').value, default_kind='drop')
         # IMU の回転の速さのずれ [rad/s]（0.01 で 1 分に 34°）
         self.imu_bias = float(self.declare_parameter('imu_bias', 0.0, any_number).value)
+        # 外付けジャイロの回転の速さのずれ [rad/s] と、ばらつき（1σ）[rad/s]
+        self.gyro_bias = float(self.declare_parameter('gyro_bias', 0.0, any_number).value)
+        self.gyro_noise = float(self.declare_parameter('gyro_noise', 0.002, any_number).value)
+        self.gyro_yaw = 0.0                              # ジャイロが積み上げた相対的な向き
+        self.gyro_rng = random.Random(11)                # ほかの乱数（GNSS など）の並びを変えないよう、別にする
 
         # --- 砂地の試験（fake_terrain.py）---
         # 地形：flat（これまでどおり、車体は水平）/ dunes / steep / pit
@@ -187,11 +197,15 @@ class FakeSensors(Node):
 
         self.odom_pub = self.create_publisher(Odometry, '/lidar/odom', 10)
         self.imu_pub = self.create_publisher(Imu, '/unilidar/imu', 10)
+        self.gyro_pub = self.create_publisher(Imu, '/gyro/imu', 10)
         # gnss_fix と同じ分け方で出す（/gnss/fix = RTK Fix、/gnss = それ以外、/gnss/best = 有効なものすべて）
         self.gnss_fixed_pub = self.create_publisher(
             NavSatFix, '/gnss/clas' if self.gnss_route == 'clas' else '/gnss/fix', 10)
         self.gnss_other_pub = self.create_publisher(NavSatFix, '/gnss', 10)
         self.gnss_best_pub = self.create_publisher(NavSatFix, '/gnss/best', 10)
+        self.diag_pub = self.create_publisher(DiagnosticArray, '/diagnostics', 10)
+        self.gnss_fix_mode = 'no_fix'
+        self.create_timer(1.0, self.publish_diagnostics)     # gnss_fix の診断は 1 Hz
         self.truth_pub = self.create_publisher(NavSatFix, '/fake/truth', 10)
         self.cloud_pub = self.create_publisher(PointCloud2, '/unilidar/cloud', 5)
         # 可視化用（map 座標）：仮想フィールド全体と、本当に通った道筋
@@ -263,7 +277,7 @@ class FakeSensors(Node):
         self.cmd_time = None
         self.jump_done = False
         if self.drive_mode == 'cmd_vel':
-            self.create_subscription(Twist, '/cmd_vel', self.on_cmd, 10)
+            self.create_subscription(TwistStamped, '/cmd_vel', self.on_cmd, 10)
             self.get_logger().info('/cmd_vel の速度指令で動きます')
         elif self.drive_mode != 'script':
             raise ValueError(f'drive_mode は script か cmd_vel: {self.drive_mode}')
@@ -337,8 +351,8 @@ class FakeSensors(Node):
         msg.data = data.tobytes()
         self.aruco_pub.publish(msg)
 
-    def on_cmd(self, msg: Twist):
-        self.cmd = (msg.linear.x, msg.angular.z)
+    def on_cmd(self, msg: TwistStamped):
+        self.cmd = (msg.twist.linear.x, msg.twist.angular.z)
         self.cmd_time = self.get_clock().now()
 
     def on_wheel_cmd(self, msg: JointState):
@@ -451,6 +465,7 @@ class FakeSensors(Node):
         imu.angular_velocity_covariance = [1e-4, 0.0, 0.0, 0.0, 1e-4, 0.0, 0.0, 0.0, 1e-4]
         imu.orientation_covariance[0] = -1.0         # 向きは出さない（北の基準がない）
         self.imu_pub.publish(imu)
+        self.publish_gyro(now, float(gyro[2]), dt)
 
         if self.tick % 5 == 0 and self.publish_cloud and not self.active(self.lidar_drops):   # 10 Hz
             pts = self.make_cloud_points()
@@ -490,6 +505,7 @@ class FakeSensors(Node):
                 lost.position_covariance_type = NavSatFix.COVARIANCE_TYPE_UNKNOWN
                 lost.position_covariance = [0.0] * 9
                 self.gnss_other_pub.publish(lost)          # gnss_fix は未測位も /gnss に出す
+                self.gnss_fix_mode = 'no_fix'
             elif kind == 'float':
                 self.publish_gnss(self.navsat(now, 0.30, self.gnss_frame, NavSatStatus.STATUS_GBAS_FIX), fixed=False)
             elif kind == 'single':
@@ -569,6 +585,44 @@ class FakeSensors(Node):
     def publish_gnss(self, msg, fixed: bool):
         (self.gnss_fixed_pub if fixed else self.gnss_other_pub).publish(msg)
         self.gnss_best_pub.publish(msg)
+        if fixed:
+            self.gnss_fix_mode = 'clas_fixed' if self.gnss_route == 'clas' else 'rtk_fixed'
+        else:
+            self.gnss_fix_mode = 'rtk_float' if msg.status.status == NavSatStatus.STATUS_GBAS_FIX else 'gnss'
+
+    def publish_gyro(self, stamp, body_z_rate: float, dt: float):
+        """外付けジャイロ（TM210 の想定）：車体の上向きの軸まわりの回転の速さと、それを積み上げた向き。
+
+        ハード担当の設計資料の約束：位置推定が使うのはヨー角と angular_velocity.z。
+        加速度は出さない（linear_acceleration_covariance[0] = -1）。向きは起動時が 0 の相対値。
+        """
+        rate = body_z_rate + self.gyro_bias + self.gyro_rng.gauss(0.0, self.gyro_noise)
+        self.gyro_yaw = math.remainder(self.gyro_yaw + rate * dt, 2.0 * math.pi)
+        msg = Imu()
+        msg.header.stamp = stamp
+        msg.header.frame_id = 'gyro_link'
+        msg.orientation.z = math.sin(self.gyro_yaw / 2.0)
+        msg.orientation.w = math.cos(self.gyro_yaw / 2.0)
+        msg.orientation_covariance = [1e3, 0.0, 0.0, 0.0, 1e3, 0.0, 0.0, 0.0, 0.01]   # ヨー角だけ（相対）
+        msg.angular_velocity.z = rate
+        msg.angular_velocity_covariance = [1e3, 0.0, 0.0, 0.0, 1e3, 0.0, 0.0, 0.0, max(self.gyro_noise, 1e-3) ** 2]
+        msg.linear_acceleration_covariance[0] = -1.0     # 加速度は測っていない
+        self.gyro_pub.publish(msg)
+
+    def publish_diagnostics(self):
+        """gnss_fix の受信機の診断（/diagnostics）のまね。fix_mode だけ本物と同じ意味。"""
+        st = DiagnosticStatus()
+        st.name = 'gnss_fix: /gnss_fix/receiver'
+        st.hardware_id = 'fake'
+        st.level = DiagnosticStatus.OK if self.gnss_fix_mode != 'no_fix' else DiagnosticStatus.WARN
+        st.message = self.gnss_fix_mode
+        st.values = [KeyValue(key='connected', value='True'),
+                     KeyValue(key='fix_mode', value=self.gnss_fix_mode),
+                     KeyValue(key='clas_used', value=str(self.gnss_fix_mode == 'clas_fixed'))]
+        msg = DiagnosticArray()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.status = [st]
+        self.diag_pub.publish(msg)
 
     def active(self, events):
         """いまの時刻に起きているトラブルの種類（なければ None）。"""

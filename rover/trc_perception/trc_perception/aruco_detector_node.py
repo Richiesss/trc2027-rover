@@ -2,8 +2,8 @@
 
   ros2 run trc_perception aruco_detector_node --ros-args -p marker_size:=0.15
 
-入力:  image         sensor_msgs/Image（mono8 / bgr8 / rgb8）
-       camera_info   sensor_msgs/CameraInfo（焦点距離・ゆがみ。カメラの校正で求める）
+入力:  /camera/image_raw    sensor_msgs/Image（mono8 / bgr8 / rgb8）
+       /camera/camera_info  sensor_msgs/CameraInfo（焦点距離・ゆがみ。カメラの校正で求める）
        TF            base_link → カメラの光学座標系（画像の header.frame_id）
 出力:  /aruco/detections  sensor_msgs/PointCloud2（base_link 基準、フィールド x, y, z, id）
        シミュレーター（fake_sensors_node）も同じ形で出す。mission_node が map 座標に直して位置を求める。
@@ -56,8 +56,8 @@ class ArucoDetector(Node):
         self.tf = Buffer()
         self.tf_listener = TransformListener(self.tf, self)
         self.pub = self.create_publisher(PointCloud2, '/aruco/detections', 10)
-        self.create_subscription(CameraInfo, 'camera_info', self.on_info, 5)
-        self.create_subscription(Image, 'image', self.on_image, 2)
+        self.create_subscription(CameraInfo, '/camera/camera_info', self.on_info, 5)
+        self.create_subscription(Image, '/camera/image_raw', self.on_image, 2)
         self.seen = set()
         self.get_logger().info(f'ArUco（{am.DICTIONARY}）を探します。マーカーの一辺 {self.marker_size:.3f} m')
 

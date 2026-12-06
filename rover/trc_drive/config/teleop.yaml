@@ -1,0 +1,31 @@
+# 手動操作（テレオペ）の設定。ゲームパッドの機種が決まったら、軸・ボタンの番号を合わせる
+# （いまの番号は Xbox 系の仮の値。ros2 topic echo /joy で押したボタンの番号を確かめる）
+
+joy_node:
+  ros__parameters:
+    deadzone: 0.05
+    autorepeat_rate: 20.0     # 入力が変わらなくても 20 Hz で出す（途絶の判定に使う）
+    # 無線が切れたときに受信機が「最後の入力」を出し続ける機種があるので、実機で途絶の判定を確かめる
+
+teleop_twist_joy_node:
+  ros__parameters:
+    publish_stamped_twist: true   # geometry_msgs/TwistStamped で出す
+    frame: base_link
+    require_enable_button: true   # このボタンを押している間だけ動く（離したらゼロ速度）
+    enable_button: 4              # LB
+    enable_turbo_button: -1
+    axis_linear:
+      x: 1                        # 左スティックの上下
+    scale_linear:
+      x: 0.5                      # 前進の最高速度 [m/s]
+    axis_angular:
+      yaw: 3                      # 右スティックの左右
+    scale_angular:
+      yaw: 0.8                    # 回る速さの最高 [rad/s]
+
+drive_mode:
+  ros__parameters:
+    button_auto: 7                # START：自律走行
+    button_teleop: 6              # BACK：手動操作
+    button_stop: 1                # B：止める（いちばん優先）
+    joy_timeout: 0.5              # 手動操作中、ゲームパッドがこれだけ来なければ止める [s]

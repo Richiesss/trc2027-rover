@@ -4,7 +4,8 @@
   ros2 launch trc_bringup navigation.launch.py waypoints:="10,0; 10,5"                 # map 座標のウェイポイント
 
 先に sensors.launch.py（GNSS・取付位置）、LiDAR のドライバ、lidar_odometry.launch.py、
-localization.launch.py を起動しておく。速度指令は /cmd_vel（モータへ）に出る。
+localization.launch.py、command.launch.py（駆動指令の選択）を起動しておく。
+速度指令は /cmd_vel_nav → 安全停止 → /cmd_vel_auto に出る（AUTO のときに駆動指令の選択が /cmd_vel へ通す）。
 """
 
 from launch import LaunchDescription
@@ -26,7 +27,7 @@ def generate_launch_description():
         DeclareLaunchArgument('max_speed', default_value='0.5', description='最高速度 [m/s]'),
         DeclareLaunchArgument('cloud_topic', default_value='/unilidar/cloud'),
 
-        # 障害物検出と安全停止（経路計画の指令 /cmd_vel_nav → 安全停止 → /cmd_vel）
+        # 障害物検出と安全停止（経路計画の指令 /cmd_vel_nav → 安全停止 → /cmd_vel_auto）
         IncludeLaunchDescription(
             PathJoinSubstitution([FindPackageShare('trc_bringup'), 'launch', 'perception.launch.py']),
             launch_arguments={'safety': 'true', 'cloud_topic': LaunchConfiguration('cloud_topic')}.items(),

@@ -12,7 +12,7 @@
   /planner/keep_in   geometry_msgs/PolygonStamped 競技フィールド（map 座標）。この外は地図で「通らない」にする
   /odometry/local    nav_msgs/Odometry         odom 座標の位置（はまったかどうかの判断に使う。GNSS の揺れが入らない）
 出力:
-  cmd_vel              geometry_msgs/Twist   速度指令（ふつうは /cmd_vel_nav に出し、safety_stop を通す）
+  cmd_vel              geometry_msgs/TwistStamped 速度指令（ふつうは /cmd_vel_nav に出し、safety_stop を通す）
   /planner/trajectory  nav_msgs/Path         選んだ指令で進んだときの予測の通り道（base_link）
   /planner/waypoints   nav_msgs/Path         残りのウェイポイント（map）
   /planner/global_path nav_msgs/Path         地図の上で探した、目標までの道筋（map）
@@ -54,7 +54,7 @@ from collections import deque
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import PolygonStamped, PoseStamped, Twist, Vector3Stamped
+from geometry_msgs.msg import PolygonStamped, PoseStamped, Twist, TwistStamped, Vector3Stamped
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -188,7 +188,7 @@ class LocalPlanner(Node):
         self.stuck_log_time = None
         self.done_logged = False
 
-        self.cmd_pub = self.create_publisher(Twist, 'cmd_vel', 10)
+        self.cmd_pub = self.create_publisher(TwistStamped, 'cmd_vel', 10)
         self.traj_pub = self.create_publisher(Path, '/planner/trajectory', 5)
         self.wp_pub = self.create_publisher(Path, '/planner/waypoints', 5)
         self.path_pub = self.create_publisher(Path, '/planner/global_path', 5)
@@ -212,7 +212,7 @@ class LocalPlanner(Node):
         self.create_subscription(UInt8, '/gnss/quality',
                                  lambda m: setattr(self, 'gnss_quality', (m.data, self.get_clock().now())), 10)
         # 安全停止を通ったあとの、実際にモータへ行った指令（はまったかどうかは、これで判断する）
-        self.create_subscription(Twist, self.declare_parameter('motor_cmd_topic', '/cmd_vel').value,
+        self.create_subscription(TwistStamped, self.declare_parameter('motor_cmd_topic', '/cmd_vel').value,
                                  self.on_motor_cmd, 10)
         self.create_subscription(Path, '/planner/set_waypoints', self.on_set_waypoints,
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -353,8 +353,16 @@ class LocalPlanner(Node):
         self.get_logger().info(f'競技フィールドの外（{int(outside.sum())} マス）を通らないようにしました')
         self.replan()
 
-    def on_motor_cmd(self, msg: Twist):
-        self.motor_cmd = (msg.linear.x, self.get_clock().now())
+    def on_motor_cmd(self, msg: TwistStamped):
+        self.motor_cmd = (msg.twist.linear.x, self.get_clock().now())
+
+    def send_cmd(self, cmd: Twist):
+        """速度指令を時刻付き（TwistStamped、frame_id = base_link）で出す。"""
+        out = TwistStamped()
+        out.header.stamp = self.get_clock().now().to_msg()
+        out.header.frame_id = 'base_link'
+        out.twist = cmd
+        self.cmd_pub.publish(out)
 
     def on_local(self, msg: Odometry):
         self.local_pose = (msg.pose.pose.position.x, msg.pose.pose.position.y, self.get_clock().now())
@@ -414,25 +422,25 @@ class LocalPlanner(Node):
     def step(self):
         self.publish_waypoints()
         if self.estop:
-            self.cmd_pub.publish(Twist())
+            self.send_cmd(Twist())
             return
         if not self.waypoints:
             if not self.done_logged and self.pose is not None:
                 self.get_logger().info('すべてのウェイポイントに着きました')
                 self.done_logged = True
-            self.cmd_pub.publish(Twist())
+            self.send_cmd(Twist())
             return
         if self.pose is None or self.age(self.pose[3]) > self.data_timeout:
             age = '' if self.pose is None else f'（最後に来てから {self.age(self.pose[3]):.1f} 秒）'
             self.get_logger().warn(f'位置（/odometry/global）が来ていないので止まっています{age}',
                                    throttle_duration_sec=5.0)
-            self.cmd_pub.publish(Twist())
+            self.send_cmd(Twist())
             return
         if self.obstacles is None or self.age(self.obstacles[1]) > self.data_timeout:
             age = '' if self.obstacles is None else f'（最後に来てから {self.age(self.obstacles[1]):.1f} 秒）'
             self.get_logger().warn(f'障害物（/obstacles/static）が来ていないので止まっています{age}',
                                    throttle_duration_sec=5.0)
-            self.cmd_pub.publish(Twist())
+            self.send_cmd(Twist())
             return
 
         x, y, yaw, _ = self.pose
@@ -504,7 +512,7 @@ class LocalPlanner(Node):
             self.evading = True
             cmd = Twist()
             cmd.linear.x, cmd.angular.z = ev.v, ev.w
-            self.cmd_pub.publish(cmd)
+            self.send_cmd(cmd)
             self.publish_trajectory(ev.trajectory)
             self.progress.clear()
             self.stuck_dir = 0.0
@@ -519,7 +527,7 @@ class LocalPlanner(Node):
                 self.yield_since = now_s
                 self.get_logger().info('ほかのローバーが通り過ぎるのを待ちます')
             if now_s - self.yield_since < self.yield_timeout:
-                self.cmd_pub.publish(Twist())
+                self.send_cmd(Twist())
                 self.publish_trajectory(np.zeros((0, 3)))
                 self.progress.clear()
                 self.stuck_dir = 0.0
@@ -576,7 +584,7 @@ class LocalPlanner(Node):
                 cmd.angular.z = self.stuck_dir * self.stuck_yaw_rate
             else:
                 cmd.angular.z = self.stuck_dir * self.stuck_yaw_rate
-        self.cmd_pub.publish(cmd)
+        self.send_cmd(cmd)
         self.publish_trajectory(plan.trajectory)
         self.check_progress(cmd.linear.x, obs_all)
 
@@ -639,7 +647,7 @@ class LocalPlanner(Node):
         if now < self.recovery['until']:
             cmd = Twist()
             cmd.linear.x = -self.backup_speed
-            self.cmd_pub.publish(cmd)
+            self.send_cmd(cmd)
             return
         self.recovery = None
         self.progress.clear()

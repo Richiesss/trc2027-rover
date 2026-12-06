@@ -31,6 +31,7 @@ setup(
             'odom_to_twist_node = trc_localization.odom_to_twist_node:main',
             'imu_level_node = trc_localization.imu_level_node:main',
             'gnss_adapter_node = trc_localization.gnss_adapter_node:main',
+            'localization_pose_node = trc_localization.localization_pose_node:main',
         ],
     },
 )

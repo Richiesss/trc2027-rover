@@ -4,8 +4,8 @@
   ros2 launch trc_bringup perception.launch.py stop_distance:=1.0
   ros2 launch trc_bringup perception.launch.py safety:=true   # 安全停止も入れる
 
-safety:=true のときは safety_stop_node を起動し、走行制御の指令（cmd_in、既定 /cmd_vel_nav）を
-障害物に応じて止めてから cmd_out（既定 /cmd_vel、モータへ）に出す。
+safety:=true のときは safety_stop_node を起動し、経路計画の指令（cmd_in、既定 /cmd_vel_nav）を
+障害物に応じて止めてから cmd_out（既定 /cmd_vel_auto、駆動指令の選択へ）に出す。
 
 出力は trc_perception/obstacle_detector_node.py の説明を参照。
 base_link と点群の座標系の TF（取付位置）が必要なので、localization.launch.py などと一緒に起動する。
@@ -31,8 +31,8 @@ def generate_launch_description():
                               description='車体の傾きを求める IMU（加速度計）'),
         DeclareLaunchArgument('cmd_in', default_value='/cmd_vel_nav',
                               description='走行制御からの速度指令'),
-        DeclareLaunchArgument('cmd_out', default_value='/cmd_vel',
-                              description='モータへの速度指令'),
+        DeclareLaunchArgument('cmd_out', default_value='/cmd_vel_auto',
+                              description='自律走行の速度指令（駆動指令の選択 cmd_selector へ）'),
         Node(
             package='trc_perception', executable='obstacle_detector_node', name='obstacle_detector',
             parameters=[{

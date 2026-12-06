@@ -3,7 +3,8 @@
   ros2 launch trc_bringup drive.launch.py
 
 /cmd_vel → 左右の車輪の目標（/wheel/command）→ マイコン（実機：マイコンとの通信ノード、シミュレーター：fake_sensors_node）
-/wheel/state（各輪のエンコーダ）→ 車輪オドメトリ（/wheel/odom）。寸法は trc_drive/config/drive.yaml。
+/wheel/state（各輪のエンコーダ）→ 車輪オドメトリ（/wheel/odometry）。寸法は trc_drive/config/drive.yaml。
+ハード担当の設計資料の「MCU ブリッジ」の Jetson 側。/cmd_vel を出す駆動指令の選択は command.launch.py。
 """
 
 from launch import LaunchDescription

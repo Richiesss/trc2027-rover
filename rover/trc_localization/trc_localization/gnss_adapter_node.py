@@ -1,13 +1,17 @@
-"""GNSS ドライバ（大塚さんの gnss_fix）の出力を、位置推定に渡せる形に整えるノード。
+"""GNSS ドライバ（ハード担当の gnss_fix）の出力を、位置推定に渡せる形に整えるノード。
 
-gnss_fix は測位の状態でトピックを分けて出す:
-  /gnss        RTK FIXED に達していない測位（未測位・単独・RTK FLOAT など）
-  /gnss/fix    RTK FIXED
-  /gnss/clas   RTK FIXED で、同じ周期に CLAS の補正を使ったことを確認したもの
-この 3 つを受け取り、次を出す:
+ハード担当の設計資料（TRC2027_Doc）の方針どおり、gnss_fix の次の 2 つだけを読む:
+  /gnss/best    sensor_msgs/NavSatFix             各測位周期の有効な位置解（Fix・Float・単独）
+  /diagnostics  diagnostic_msgs/DiagnosticArray   受信機の状態。fix_mode（no_fix / gnss / rtk_float /
+                                                  rtk_fixed / clas_fixed）で RTK Fix と Float を分ける（1 Hz）
+（測位の状態ごとに分けた /gnss・/gnss/fix・/gnss/clas は読まない）
+次を出す:
   /gnss/checked  sensor_msgs/NavSatFix  有効な測位だけ。位置推定（navsat_transform・向きの初期化）はこれを使う
-  /gnss/quality  std_msgs/UInt8         GGA の Fix quality と同じ番号（制御履歴の記録に使う）
+  /gnss/quality  std_msgs/UInt8         GGA の Fix quality と同じ番号（経路計画・制御履歴・地上局に使う）
                                         0 未測位 / 1 単独 / 2 DGPS・SBAS / 4 RTK Fix / 5 RTK Float
+
+/gnss/best の status は RTK の Fix も Float も GBAS_FIX なので、Fix かどうかは診断の fix_mode で決める。
+診断が diag_timeout 秒来ていないときは、控えめに Float とみなす。
 
 整えること:
   - 精度（共分散）が不明（COVARIANCE_TYPE_UNKNOWN や 0）のときは、測位の種類に応じた控えめな値で埋める。
@@ -20,28 +24,17 @@ gnss_fix は測位の状態でトピックを分けて出す:
 import math
 
 import rclpy
+from diagnostic_msgs.msg import DiagnosticArray
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from sensor_msgs.msg import NavSatFix, NavSatStatus
+from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import UInt8
 
-QUALITY_NONE, QUALITY_SINGLE, QUALITY_DGPS, QUALITY_RTK_FIX, QUALITY_RTK_FLOAT = 0, 1, 2, 4, 5
+from trc_localization.gnss_status import (QUALITY_DGPS, QUALITY_NONE, QUALITY_RTK_FIX, QUALITY_RTK_FLOAT,
+                                          QUALITY_SINGLE, find_receiver_status, quality_of)
 
 # 精度が不明なときに使う水平の 1σ [m]（gnss_fix の GGA だけのとき、など）。上下はこの 2 倍
 UNKNOWN_SIGMA = {QUALITY_RTK_FIX: 0.05, QUALITY_RTK_FLOAT: 0.5, QUALITY_DGPS: 1.5, QUALITY_SINGLE: 3.0}
-
-
-def quality_of(route: str, status: int) -> int:
-    """届いたトピック（'gnss' / 'fix' / 'clas'）と status から、GGA の Fix quality の番号を決める。"""
-    if status < NavSatStatus.STATUS_FIX:
-        return QUALITY_NONE
-    if route in ('fix', 'clas'):
-        return QUALITY_RTK_FIX
-    if status == NavSatStatus.STATUS_GBAS_FIX:
-        return QUALITY_RTK_FLOAT          # gnss_fix は RTK FLOAT を GBAS_FIX で /gnss に出す
-    if status == NavSatStatus.STATUS_SBAS_FIX:
-        return QUALITY_DGPS
-    return QUALITY_SINGLE
 
 
 def covariance_ok(msg: NavSatFix) -> bool:
@@ -70,23 +63,47 @@ class GnssAdapter(Node):
         super().__init__('gnss_adapter')
         self.frame_id = self.declare_parameter('frame_id', 'gnss_link').value
         self.min_sigma = float(self.declare_parameter('min_sigma', 0.01).value)
+        self.diag_timeout = float(self.declare_parameter('diag_timeout', 3.0).value)
         self.fix_pub = self.create_publisher(NavSatFix, 'gnss/checked', 10)
         self.quality_pub = self.create_publisher(UInt8, 'gnss/quality', 10)
-        for topic, route in (('gnss', 'gnss'), ('gnss/fix', 'fix'), ('gnss/clas', 'clas')):
-            self.create_subscription(NavSatFix, topic, lambda m, r=route: self.on_fix(m, r), 10)
+        self.create_subscription(NavSatFix, 'gnss/best', self.on_fix, 10)
+        self.create_subscription(DiagnosticArray, '/diagnostics', self.on_diag, 10)
+        self.fix_mode = None              # 診断の fix_mode
+        self.fix_mode_time = None
         self.filled = 0
         self.last_quality = None
 
-    def on_fix(self, msg: NavSatFix, route: str):
-        quality = quality_of(route, msg.status.status)
-        if not (math.isfinite(msg.latitude) and math.isfinite(msg.longitude)):
-            quality = QUALITY_NONE
+    def now_s(self) -> float:
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def current_fix_mode(self):
+        if self.fix_mode_time is None or self.now_s() - self.fix_mode_time > self.diag_timeout:
+            return None
+        return self.fix_mode
+
+    def on_diag(self, msg: DiagnosticArray):
+        found = find_receiver_status(msg)
+        if found is None:
+            return
+        self.fix_mode = found.get('fix_mode')
+        self.fix_mode_time = self.now_s()
+        if self.fix_mode == 'no_fix':           # 未測位のときは /gnss/best が来ないので、ここで 0 を出す
+            self.publish_quality(QUALITY_NONE, self.fix_mode)
+
+    def publish_quality(self, quality: int, fix_mode):
         self.quality_pub.publish(UInt8(data=quality))
         if quality != self.last_quality:
             names = {0: '未測位', 1: '単独測位', 2: 'DGPS/SBAS', 4: 'RTK Fix', 5: 'RTK Float'}
-            via = '（CLAS）' if route == 'clas' else ''
+            via = '（CLAS）' if fix_mode == 'clas_fixed' else ''
             self.get_logger().info(f'GNSS: {names.get(quality, quality)}{via}')
             self.last_quality = quality
+
+    def on_fix(self, msg: NavSatFix):
+        fix_mode = self.current_fix_mode()
+        quality = quality_of(fix_mode, msg.status.status)
+        if not (math.isfinite(msg.latitude) and math.isfinite(msg.longitude)):
+            quality = QUALITY_NONE
+        self.publish_quality(quality, fix_mode)
         if quality == QUALITY_NONE:
             return
         out = NavSatFix()

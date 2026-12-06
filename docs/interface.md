@@ -4,6 +4,7 @@
 **叩き台**なので、「要確認」「未定」の欄を一緒に埋めていく。決まったら この文書とコード（`drive.yaml`・URDF・各ノード）を同時に直す。
 
 - いまの値は、シミュレーター（`fake_sensors_node`）とソフト側のノードが前提にしている値
+- トピック名・型・ノードの分け方は、ハード担当の設計資料（[TRC2027_Doc](https://github.com/tikutikuwa/TRC2027_Doc)）に合わせた（11 章）
 - 印：✅ 決まっている／🔶 案（ソフト側の希望）／❓ 未定・要確認
 - この表にないトピックを機能の外に出したり、外から読んだりしない。足すときは先にこの表に書く
 
@@ -29,19 +30,26 @@
 | 機能 | 担当 | パッケージ（リポジトリ） | 受け取る | 出す |
 | --- | --- | --- | --- | --- |
 | LiDAR ドライバ | ハード | unilidar_sdk2 | — | `/unilidar/cloud`、`/unilidar/imu` |
-| GNSS ドライバ | ハード | gnss_fix | — | `/gnss/best`、`/gnss/quality` 🔶（4 章） |
-| カメラドライバ | ハード | 未定 | — | `/camera/image`、`/camera/camera_info` 🔶 |
-| マイコン通信 | ハード | 未作成 | `/wheel/command` | `/wheel/state`、`/drive/battery`、`/estop/active` |
-| LoRa 通信 | 相談 | 未作成 | `/rover/status` 🔶 | `/mission/command` 🔶 |
-| 位置推定 | ソフト | trc_localization | センサー、`/wheel/odom`、`/cmd_vel`、`/lidar/degenerate` | `/odometry/local`、`/odometry/global`、`/gps/filtered`、`/heading/imu`、TF（`map`→`odom`→`base_link`） |
+| GNSS ドライバ | ハード | gnss_fix | — | `/gnss/best`、`/diagnostics`、`/gnss/velocity`（4 章） |
+| 外付けジャイロのドライバ | ハード | 未定 | — | `/gyro/imu` |
+| カメラドライバ | ハード | 未定 | — | `/camera/image_raw`、`/camera/camera_info` |
+| ゲームパッド | ハード | joy（`joy_node`） | — | `/joy` |
+| MCU ブリッジ（マイコン通信） | ハード（Jetson 側の速度 ↔ 車輪の変換はソフトの `base_driver`） | 未作成 ＋ trc_drive | `/wheel/command`、`/telemetry/state`（LoRa 用の項目） | `/wheel/state`、`/drive/battery`、`/estop/active`、LoRa の受信データ（未定） |
+| Wi-Fi 送信 | 相談 | 未作成 | `/telemetry/state` など | — |
+| 位置推定 | ソフト | trc_localization | センサー、`/wheel/odometry`、`/cmd_vel`、`/lidar/degenerate` | `/odometry/local`、`/odometry/global`、`/localization/pose`、`/gps/filtered`、`/heading/imu`、`/gnss/quality`、TF（`map`→`odom`→`base_link`） |
 | 障害物検出 | ソフト | trc_perception | `/unilidar/cloud`、`/unilidar/imu`、TF | `/obstacles/*`、`/terrain/*`、`/lidar/degenerate` |
 | マーカー検出 | ソフト | trc_perception | カメラ、TF | `/aruco/detections` |
 | ミッション | ソフト | trc_navigation（`mission_node`） | 位置、`/aruco/detections`、`/mission/command` | `/planner/set_waypoints`、`/planner/keep_in`、`/mission/status` |
 | 経路計画 | ソフト | trc_navigation（`local_planner`） | 位置、障害物、ウェイポイント | `/cmd_vel_nav` |
-| 安全停止 | ソフト | trc_perception（`safety_stop`） | `/cmd_vel_nav`、`/obstacles/stop` | `/cmd_vel` |
-| 駆動（Jetson 側） | ソフト | trc_drive | `/cmd_vel`、`/wheel/state` | `/wheel/command`、`/wheel/odom` |
-| 記録 | ソフト | trc_logging | 位置・向き・指令・測位の状態 | CSV（制御履歴） |
+| 安全停止 | ソフト | trc_perception（`safety_stop`） | `/cmd_vel_nav`、`/obstacles/stop` | `/cmd_vel_auto` |
+| テレオペ指令生成 | ソフト | teleop_twist_joy | `/joy` | `/cmd_vel_teleop` |
+| 走行モード管理 | ソフト | trc_drive（`drive_mode_node`） | `/joy`、`/drive/mode_request` | `/drive/mode` |
+| 駆動指令の選択 | ソフト | trc_drive（`cmd_selector_node`） | `/drive/mode`、`/cmd_vel_auto`、`/cmd_vel_teleop` | `/cmd_vel`（**送り手はここだけ**） |
+| 駆動（MCU ブリッジの Jetson 側） | ソフト | trc_drive（`base_driver_node`） | `/cmd_vel`、`/wheel/state` | `/wheel/command`、`/wheel/odometry` |
+| 車体状態の集約 | ソフト | trc_logging（`telemetry_node`） | 位置、走行モード、GNSS の診断、ミッション、電源、緊急停止 | `/telemetry/state` |
+| 記録 | ソフト | trc_logging | 位置・向き・指令・測位の状態・走行モード | CSV（制御履歴） |
 | 取付位置 | 両方 | trc_description | — | TF（`base_link`→各センサー） |
+| 独自メッセージ | ソフト | trc_msgs | — | `DriveMode`、`RoverState` |
 
 ドライバ（GNSS・LiDAR・カメラ・マイコン通信）は、それぞれ別のリポジトリでよい。
 ワークスペースは vcstool の `.repos` ファイルでそろえる（どのリポジトリのどの版を使うか）🔶。
@@ -49,22 +57,24 @@
 ## 3. 全体の流れ
 
 ```
-                    ┌──────────── Jetson（ROS 2） ─────────────────────────────┐
-LiDAR L2 ──USB──▶ unilidar_sdk2 ─ /unilidar/cloud, /unilidar/imu ─┐              │
-GNSS ─────USB──▶ gnss_fix ─────── /gnss/best, /gnss/quality ──────┼▶ 位置推定・   │
-カメラ ───USB──▶ カメラドライバ ─ /camera/* ─▶ マーカー検出 ───────┤  障害物検出・ │
-                                                                   │  ミッション・ │
-                                                                   │  経路計画     │
-                 base_driver ◀── /cmd_vel ◀── 安全停止 ◀── /cmd_vel_nav           │
-                    │ ▲                                                            │
-     /wheel/command │ │ /wheel/state, /drive/battery, /estop/active               │
-                 マイコン通信ノード（未作成）     LoRa 通信ノード（未作成）         │
-                    └──────────────────────────────────┬────────────────────────┘
-                    │ ▲  UART / USB など ❓              │ ▲
-                 マイコン（各輪の速度制御・             LoRa（ES920LR3）
-                 通信が切れたら停止・緊急停止）           ⇅
-                    │ ▲                                地上局（開始・停止・緊急停止、状態の表示）
-                 RoboClaw など → モーター ×4（エンコーダ）
+                    ┌──────────── Jetson（ROS 2） ──────────────────────────────────────┐
+LiDAR L2 ──USB──▶ unilidar_sdk2 ─ /unilidar/cloud, /unilidar/imu ─┐                       │
+GNSS ─────USB──▶ gnss_fix ─────── /gnss/best, /diagnostics ───────┼▶ 位置推定・障害物検出・ │
+ジャイロ ─USB──▶ ドライバ ─────── /gyro/imu ──────────────────────┤  ミッション・経路計画   │
+カメラ ───USB──▶ カメラドライバ ─ /camera/* ─▶ マーカー検出 ───────┘        │ /cmd_vel_nav   │
+                                                                    安全停止 ▼              │
+ゲームパッド ─USB─▶ joy_node ─ /joy ─▶ teleop_twist_joy ─ /cmd_vel_teleop ─┐  │ /cmd_vel_auto │
+                                └──▶ 走行モード管理 ─ /drive/mode ───────┼──┴▶ 駆動指令の選択│
+                                                                        │       │ /cmd_vel   │
+                 車体状態の集約 ─ /telemetry/state ─┐                    ▼       ▼            │
+                                                    │           base_driver（MCU ブリッジの Jetson 側）
+                                                    │              │ /wheel/command ▲ /wheel/state, /drive/battery, /estop/active
+                                                    └────────▶ MCU ブリッジ（マイコン通信、未作成）  Wi-Fi 送信（未作成）
+                    └──────────────────────────────────┬─────────────────────────────┬─────┘
+                                                       │ ▲ USB など ❓                  │
+                 STM32F411（マイコン・LoRa 一体基板）：各輪の速度制御・通信が切れたら停止・緊急停止
+                    │ ▲ UART（Packet Serial、2 台で共有）          LoRa（ES920LR3）⇅      Wi-Fi ⇅
+                 RoboClaw 2x15A ×2 → モーター ×4（エンコーダ）        地上局（開始・停止・緊急停止、状態の表示）
 ```
 
 ## 4. センサー → ソフト
@@ -73,30 +83,34 @@ GNSS ─────USB──▶ gnss_fix ─────── /gnss/best, /gns
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `/unilidar/cloud` | sensor_msgs/PointCloud2 | `unilidar_lidar` | 10 Hz | unilidar_sdk2 | 位置推定（KISS-ICP）、障害物検出 | 点群（x, y, z。強度はあれば） | ✅（ドライバの既定） |
 | `/unilidar/imu` | sensor_msgs/Imu | `unilidar_imu` | 50 Hz 以上 ❓ | unilidar_sdk2 | 位置推定、障害物検出 | 回転の速さ [rad/s] と加速度 [m/s²]（重力を含む）。向き（orientation）は使わない | ✅ 周期は要確認 |
-| `/gnss/best` | sensor_msgs/NavSatFix | `gnss_link` | 5〜10 Hz ❓ | gnss_fix | 位置推定、記録 | **有効な測位すべて**（RTK Fix・Float・単独）。未測位は `status = -1`。精度は下の約束 | 🔶 |
-| `/gnss/quality` | std_msgs/UInt8 | — | `/gnss/best` と同じ | gnss_fix | 位置推定、経路計画、記録、LoRa | GGA の Fix quality と同じ番号：0 未測位／1 単独／2 DGPS・SBAS／4 RTK Fix／5 RTK Float。CLAS で Fix のときも 4 | 🔶 |
-| `/camera/image` | sensor_msgs/Image | `camera_optical` | 15〜30 Hz（ソフトは 5 Hz に間引く） | カメラドライバ | マーカー検出 | mono8 / bgr8 / rgb8 | ❓ カメラ未定 |
+| `/gnss/best` | sensor_msgs/NavSatFix | `gnss_link` | 5 Hz（受信機の設定しだい） | gnss_fix | 位置推定 | **有効な測位すべて**（RTK Fix・Float・単独）。単独は `status = 0`、RTK（Fix・Float とも）は `2`。精度は下の約束 | ✅（ドライバの既定） |
+| `/diagnostics` | diagnostic_msgs/DiagnosticArray | — | 1 Hz | gnss_fix | 位置推定（Fix と Float の区別）、車体状態の集約 | 受信機の状態。`fix_mode` = `no_fix`／`gnss`／`rtk_float`／`rtk_fixed`／`clas_fixed` | ✅（ドライバの既定） |
+| `/gnss/velocity` | geometry_msgs/Vector3Stamped | `gnss_enu` | `/gnss/best` と同じ | gnss_fix | （使っていない。融合候補） | アンテナの速度（東・北・上、m/s） | ✅（ドライバの既定） |
+| `/gyro/imu` | sensor_msgs/Imu | `gyro_link` | 50 Hz 以上 ❓ | ジャイロのドライバ | 位置推定（`yaw_rate_source:=gyro` のとき） | `angular_velocity.z` [rad/s]（車体の上向きの軸まわり）と相対的なヨー角（`orientation`）。加速度は測らない（`linear_acceleration_covariance[0] = -1`）。位置推定は回転の速さだけ使う | 🔶 機種は候補（TM210-G / GP） |
+| `/joy` | sensor_msgs/Joy | — | 20 Hz（`autorepeat_rate`） | joy_node | テレオペ指令生成、走行モード管理 | スティック・ボタンの状態。ボタンの番号は `trc_drive/config/teleop.yaml` | 🔶 機種未定 |
+| `/camera/image_raw` | sensor_msgs/Image | `camera_optical` | 15〜30 Hz（ソフトは 5 Hz に間引く） | カメラドライバ | マーカー検出 | mono8 / bgr8 / rgb8 | ❓ カメラ未定 |
 | `/camera/camera_info` | sensor_msgs/CameraInfo | 同上 | 画像と同じ | カメラドライバ | マーカー検出 | 焦点距離・ゆがみ（カメラの校正で求める） | ❓ |
 
-### GNSS の約束（`gnss_adapter` をなくすため）
+### GNSS の約束
 
-いまは gnss_fix の出力（`/gnss`・`/gnss/fix`・`/gnss/clas` の 3 本、frame_id `gps_link`）を、ソフト側の `gnss_adapter` で直している。
-下の形でドライバから直接出してもらえれば、`gnss_adapter` は消す。
+gnss_fix の出力のうち、`/gnss/best` と `/diagnostics` だけを読む（測位の状態ごとに分けた `/gnss`・`/gnss/fix`・`/gnss/clas` は読まない）。
+ソフト側の `gnss_adapter` が次を整えて、`/gnss/checked`（位置推定用）と `/gnss/quality`（GGA の Fix quality の番号）を出す。
 
 | 項目 | 約束 | 状態 |
 | --- | --- | --- |
-| frame_id | `gnss_link`（URDF のアンテナの座標系）。パラメーターで変えられるとよい | 🔶 |
-| `status.status` | 未測位 −1、単独 0、SBAS 1、RTK（Fix・Float）2。Fix と Float の区別は `/gnss/quality` で | 🔶 |
-| 精度 `position_covariance` | ENU の順（東・北・上）[m²]。NAV-COV があればそのまま、なければ HDOP から概算（例 水平 1σ = HDOP × 測位の種類ごとの値）。**0 や UNKNOWN は出さない** | 🔶 |
-| 上限・下限 | 受信機が楽観的すぎる値（例 1σ < 1 cm）は出さない（ソフト側では 1σ を 1 cm 以上にそろえる） | 🔶 |
-| 3 本に分けたトピック | 残しても構わない（確認・記録用）。位置推定は読まない | 🔶 |
-| 時刻 | `header.stamp` は受信した時刻（Jetson の時計）。GNSS の時刻は使わない | 🔶 |
+| Fix と Float の区別 | `/gnss/best` の status はどちらも 2 なので、`/diagnostics` の `fix_mode`（`rtk_fixed`・`clas_fixed` なら Fix）で分ける。診断が 3 秒来なければ控えめに Float | ✅ |
+| frame_id | ドライバの引数で `gnss_link`（URDF のアンテナの座標系）にする。違っても `gnss_adapter` が直す | ✅ |
+| 精度 `position_covariance` | ドライバは NAV-COV があれば ENU に直して出し、なければ精度の概算。**0 や UNKNOWN が来たら `gnss_adapter` が測位の種類ごとの控えめな値で埋める** | ✅ |
+| 上限・下限 | 受信機が楽観的すぎる値（1σ < 1 cm）は 1 cm にそろえる（`gnss_adapter`） | ✅ |
+| 時刻 | `header.stamp` は受信した時刻（Jetson の時計）。GNSS の時刻は使わない | ✅（ドライバの既定） |
 
 アンテナの位置は URDF の `gnss_link`（8 章）。
 
 ## 5. マイコン ⇄ Jetson（ROS のトピック）
 
-マイコンとの通信ノード（Jetson 側、未作成）が、次のトピックとマイコンの通信を相互に変換する。
+ハード担当の設計資料の「MCU ブリッジ」は、`/cmd_vel` を受け取り、車輪オドメトリを出す。
+ソフト側ではこれを 2 つに分ける：速度 ↔ 車輪の変換（`base_driver`、寸法は `drive.yaml`）と、マイコンとの通信（未作成）。
+2 つの間を次のトピックでつなぐ。
 
 | トピック | 型 | 向き | 周期 | 中身・約束 | 状態 |
 | --- | --- | --- | --- | --- | --- |
@@ -136,10 +150,12 @@ GNSS ─────USB──▶ gnss_fix ─────── /gnss/best, /gns
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `/odometry/local` | nav_msgs/Odometry | `odom` → `base_link` | 30 Hz | 位置推定 | 経路計画 | なめらかな位置・速さ（跳ばないが、少しずつずれる） | ✅ |
 | `/odometry/global` | nav_msgs/Odometry | `map` → `base_link` | 30 Hz | 位置推定 | 経路計画、ミッション、記録 | GNSS で補正した位置（`map` の原点はスタート地点、ENU） | ✅ |
-| `/gps/filtered` | sensor_msgs/NavSatFix | — | 10 Hz | 位置推定 | 記録、LoRa | 推定位置の緯度経度 | ✅ |
+| `/localization/pose` | geometry_msgs/PoseWithCovarianceStamped | `map` | 30 Hz | 位置推定 | 車体状態の集約 | `/odometry/global` の位置・向きと共分散 | ✅ |
+| `/gps/filtered` | sensor_msgs/NavSatFix | — | 10 Hz | 位置推定 | 記録、車体状態の集約 | 推定位置の緯度経度 | ✅ |
+| `/gnss/quality` | std_msgs/UInt8 | — | `/gnss/best` と同じ | 位置推定（`gnss_adapter`） | 経路計画、記録、車体状態の集約 | GGA の Fix quality と同じ番号：0 未測位／1 単独／2 DGPS・SBAS／4 RTK Fix／5 RTK Float（CLAS で Fix のときも 4） | ✅ |
 | `/heading/imu` | sensor_msgs/Imu | `base_link` | 10 Hz | 位置推定 | ミッション、記録 | 向き（`orientation`、ENU で東が 0）。向きが決まるまでは出さない | ✅ |
 | TF `map`→`odom`→`base_link` | tf2 | — | 30 Hz | 位置推定 | 全部 | 上の 2 つと同じ | ✅ |
-| `/wheel/odom` | nav_msgs/Odometry | `odom` → `base_link` | 20 Hz | 駆動 | 位置推定 | 車輪の回転から求めた速さ | ✅ |
+| `/wheel/odometry` | nav_msgs/Odometry | `odom` → `base_link` | 20 Hz | 駆動（`base_driver`） | 位置推定 | 車輪の回転から求めた速さ（twist だけ） | ✅ |
 | `/wheel/slip` | std_msgs/Float64 | — | — | 位置推定 | 記録 | 空転率（0 = 空転なし） | ✅ |
 | `/obstacles/static`・`/obstacles/moving` | sensor_msgs/PointCloud2 | `base_link` | 10 Hz | 障害物検出 | 経路計画 | 止まっている物・動いている物の点 | ✅ |
 | `/obstacles/ground`・`/terrain/points` | sensor_msgs/PointCloud2 | `base_link` | 10 Hz | 障害物検出 | 経路計画 | 地面の点・高さの地図の元 | ✅ |
@@ -150,13 +166,17 @@ GNSS ─────USB──▶ gnss_fix ─────── /gnss/best, /gns
 | `/planner/set_waypoints` | nav_msgs/Path | `map` | 変わったとき（latched） | ミッション | 経路計画 | 向かうウェイポイントの列 | ✅ |
 | `/planner/keep_in` | geometry_msgs/PolygonStamped | `map` | 変わったとき（latched） | ミッション | 経路計画 | 出てはいけない範囲（走行可能領域） | ✅ |
 | `/planner/waypoints` | nav_msgs/Path | `map` | 変わったとき | 経路計画 | ミッション | まだ着いていないウェイポイント | ✅ |
-| `/cmd_vel_nav` | geometry_msgs/Twist | `base_link` | 10 Hz | 経路計画 | 安全停止 | 速度指令（安全停止の前） | ✅ |
-| `/cmd_vel` | geometry_msgs/Twist | `base_link` | 10 Hz | 安全停止 | 駆動、位置推定、記録 | 安全停止を通った速度指令 | ✅ |
+| `/cmd_vel_nav` | geometry_msgs/TwistStamped | `base_link` | 10 Hz | 経路計画 | 安全停止 | 速度指令（安全停止の前） | ✅ |
+| `/cmd_vel_auto` | geometry_msgs/TwistStamped | `base_link` | 10 Hz | 安全停止 | 駆動指令の選択 | 安全停止を通った自律走行の速度指令 | ✅ |
+| `/cmd_vel_teleop` | geometry_msgs/TwistStamped | `base_link` | `/joy` と同じ | テレオペ指令生成 | 駆動指令の選択 | ゲームパッドの速度指令（イネーブルボタンを押している間だけ） | ✅ |
+| `/drive/mode` | trc_msgs/DriveMode | — | 変わったときすぐ ＋ 1 Hz（latched） | 走行モード管理 | 駆動指令の選択、車体状態の集約、記録 | `STOP`=0／`AUTO`=1／`TELEOP`=2 と切り替えた理由。TELEOP 中に `/joy` が 0.5 秒途絶えたら STOP | ✅ |
+| `/drive/mode_request` | std_msgs/String | — | 必要なとき | 地上局のコマンド（予定）・試験 | 走行モード管理 | `auto`／`teleop`／`stop` | ✅ |
+| `/cmd_vel` | geometry_msgs/TwistStamped | `base_link` | 10 Hz 以上 | 駆動指令の選択（**ここだけ**） | 駆動、位置推定、経路計画、記録 | モードに応じて選んだ最終の速度指令。STOP・指令が 0.5 秒来ないときはゼロ速度 | ✅ |
+| `/telemetry/state` | trc_msgs/RoverState | — | 1 Hz | 車体状態の集約 | MCU ブリッジ（LoRa）、Wi-Fi 送信 | 推定位置（緯度経度・map 座標）・向き・速さ、走行モード、GNSS の診断（quality・fix_mode・重大度）、ミッションの状態、電源電圧、緊急停止 | ✅ |
 | `/mission/status` | std_msgs/String | — | 変わったとき（latched） | ミッション | 記録、LoRa | ミッションの状態 | ✅ |
 | `/mission/command` | std_msgs/String | — | 必要なとき | LoRa 通信 | ミッション | `start`／`pause`／`resume`／`abort`。`start` が来るまで走り出さない | 🔶 未実装 |
-| `/control_mode` | std_msgs/String | — | 変わったとき | ミッション（予定） | 記録 | 運転の種類（`auto`／`remote` など） | 🔶 |
 
-制御履歴（大会提出用）は `control_history_node` が 2 Hz で CSV に書く（時刻・位置・方位・指令・測位の状態）。
+制御履歴（大会提出用）は `control_history_node` が 2 Hz で CSV に書く（時刻・位置・方位・指令・測位の状態・走行モード）。
 
 ## 8. 座標系と取付位置（TF）
 
@@ -168,6 +188,7 @@ GNSS ─────USB──▶ gnss_fix ─────── /gnss/best, /gns
 | `gnss_link` | `base_link` | 0.0, 0.0, 0.50 | アンテナ（ANN-MB2）中心の位置 | ❓ |
 | `unilidar_lidar` | `base_link` | 0.20, 0.0, 0.40 / 傾きなし | LiDAR の位置と傾き（前に向けて水平に付けるなら傾き 0） | ❓ |
 | `unilidar_imu` | `unilidar_lidar` | 0, 0, 0 | L2 の中の IMU の位置（メーカーの値） | ❓ |
+| `gyro_link` | `base_link` | 0.0, 0.0, 0.20 / 傾きなし | 外付けジャイロの向き（z 軸を車体の上向きに）。位置は効かない | ❓ |
 | `camera_link`／`camera_optical` | `base_link` | （URDF に未追加） | カメラの位置・向き（下向きの角度） | ❓ |
 
 車体の寸法（`rover/trc_drive/config/drive.yaml`）：
@@ -195,17 +216,18 @@ GNSS ─────USB──▶ gnss_fix ─────── /gnss/best, /gns
 | 地上局 → ローバー | 開始、一時停止、再開、中止、緊急停止、緊急停止の解除 | 必要なとき（届いたことを返す） |
 | ローバー → 地上局 | 時刻、緯度経度、向き、測位の状態、ミッションの進み具合（何番目の CP か）、電源電圧、緊急停止中か、異常 | 1 秒ごと、数十バイト以内 |
 
-ROS 側では、LoRa 通信ノードが `/mission/command` を出し、状態は各トピック（`/gps/filtered`・`/heading/imu`・`/gnss/quality`・`/mission/status`・`/drive/battery`・`/estop/active`）から集める。
-集める手間を減らすなら、ソフト側で 1 本にまとめた `/rover/status`（1 Hz）を出してもよい 🔶。
+ROS 側では、車体状態の集約（`telemetry_node`）が `/telemetry/state`（`trc_msgs/RoverState`、1 Hz）にまとめる。
+MCU ブリッジがその中から LoRa 用の項目を STM32 に渡し、STM32 が LoRa で送る（ハード担当の設計資料の構成）。
+地上局からのコマンドは、MCU ブリッジが受け取って `/mission/command`（開始など）・`/drive/mode_request`（止める）に出す案 🔶。
 
 決めたいこと：
-- 緊急停止は LoRa → マイコンに直接届けるか（Jetson を通さない方が確実）、Jetson を通すか
+- 緊急停止は LoRa → マイコンに直接届けるか（Jetson を通さない方が確実）、Jetson を通すか。→ LoRa はマイコンと同じ基板なので、直接届けたい
 - Wi-Fi との使い分け（大きいデータ・確認用の画面は Wi-Fi）
 - ルール改定でコントロールセンターの計算機を使ってよくなったので、地上局で何を計算するか（例：ゴールの画像からの場所の推定）
 
 ## 10. ハード担当に決めて・測ってほしいこと（まとめ）
 
-1. GNSS の出力を 4 章の形（`/gnss/best`・`/gnss/quality`、frame_id、精度）にできるか。できれば `gnss_adapter` を消す
+1. ~~GNSS の出力を 4 章の形にできるか~~ → gnss_fix の `/gnss/best`・`/diagnostics` をそのまま使うことにした（`gnss_adapter` は残す）
 2. マイコンとの通信方式と形式（6 章）。RoboClaw を直接つなぐか、マイコンを挟むか
 3. マイコンの、指令が途絶えたときの停止時間（案 0.3 秒）、緊急停止の解除の仕方
 4. モーターの減速比・エンコーダの分解能、車輪の回る向き（前進を + にそろえる）
@@ -216,12 +238,11 @@ ROS 側では、LoRa 通信ノードが `/mission/command` を出し、状態は
 9. 実機 PC の時計合わせの方法、実機の `ROS_DOMAIN_ID`
 10. LoRa の緊急停止の経路（マイコン直結か Jetson 経由か）→ 11 章のとおり LoRa はマイコンと同じ基板なので、マイコン直結にしたい
 11. ワークスペースのそろえ方（vcstool の `.repos` でよいか、フォルダ構造）
-12. 11 章のハード担当の設計資料との食い違い（11.2 の表）
+12. 11.2 の表の「残っていること」
 
 ## 11. ハード担当の設計資料との突き合わせ
 
 ハード担当の設計資料（[TRC2027_Doc](https://github.com/tikutikuwa/TRC2027_Doc)、8e9193c 時点）と、この表を比べた結果。
-ソフト側の案は 🔶。決まったら両方の文書を直す。
 
 ### 11.1 そろっているところ
 
@@ -229,20 +250,22 @@ ROS 側では、LoRa 通信ノードが `/mission/command` を出し、状態は
 - `/unilidar/cloud`・`/unilidar/imu`（ドライバの既定）、センサーは USB でつなぐ
 - 駆動指令の選択は Jetson、マイコンが RoboClaw を動かす
 
-### 11.2 食い違い（確認したいこと）
+### 11.2 食い違いと対応
 
-| # | 項目 | 設計資料の案 | この表（いまのコード） | ソフト側の案 🔶 |
+設計資料の方針に合わせてソフト側を直した（PR「ハード担当の設計資料に合わせる」）。
+
+| # | 項目 | 設計資料の案 | 対応 | 残っていること |
 | --- | --- | --- | --- | --- |
-| 1 | 速度指令 → 車輪の速さの変換 | MCU ブリッジ（Jetson 側のマイコン通信ノード）が `/cmd_vel` を受け取る。変換をどこでするかは未定 | `base_driver` が `/wheel/command`（左右の車輪の軸 [rad/s]）に変換（5 章） | **変換は Jetson（`base_driver`）に残す**。寸法は `drive.yaml` で一元管理でき、シミュレーターでも試せる。MCU ブリッジは `/wheel/command` を受け取ってマイコンに渡すだけにする |
-| 2 | 車輪オドメトリ | MCU ブリッジが `/wheel/odometry`（nav_msgs/Odometry）を出す | マイコン通信が `/wheel/state`（各輪の累積角・速さ・電流）を出し、`base_driver` が `/wheel/odom` を出す | 1 と同じ理由で、マイコン側は生の値（`/wheel/state`）だけにする |
-| 3 | `/cmd_vel` の型 | `geometry_msgs/TwistStamped` | `geometry_msgs/Twist` | **TwistStamped に合わせる**（ソフト側で直す。Jazzy の標準に近い） |
-| 4 | 手動操作（テレオペ）と運転モード | `/joy` → `/cmd_vel_teleop`、`/drive/mode`（`AUTO`／`TELEOP`／`STOP`、`trc_msgs/DriveMode` 案）、`/cmd_vel_auto` → 駆動指令の選択 → `/cmd_vel` | テレオペなし。`/cmd_vel_nav` → 安全停止 → `/cmd_vel`、運転の種類は `/control_mode` 案 | 取り入れる。経路計画 → `/cmd_vel_nav` → 安全停止 → `/cmd_vel_auto` → 駆動指令の選択 → `/cmd_vel`。`/control_mode` は `/drive/mode` に一本化。ゲームパッドの途絶の判定時間・復帰手順は要相談 |
-| 5 | GNSS の測位の種類 | `/diagnostics`（DiagnosticArray：接続状態・測位モード・CLAS の使用）、`/gnss/velocity`（Vector3Stamped、ENU [m/s]） | `/gnss/quality`（UInt8、GGA の Fix quality）を依頼（4 章） | `/diagnostics` は文字列で読みにくいので、`/gnss/quality` も出してほしい（無理ならソフト側で `/diagnostics` から作る）。`/gnss/velocity` は使うか検討 |
-| 6 | 外付けジャイロ | `/gyro/imu`（sensor_msgs/Imu、TM210-G/GP 候補。ヨー角と `angular_velocity.z`、加速度は未計測で `covariance[0] = -1`） | なし（L2 の中の IMU だけ） | 取り入れる。位置推定とシミュレーターに足す。frame_id・周期・取付の向き（8 章）を教えてほしい |
-| 7 | 地上局に送る状態 | `/telemetry/state`（独自型 `trc_msgs/RoverState`）、位置は `/localization/pose`（PoseWithCovarianceStamped） | `/rover/status`（案）、位置は `/odometry/global`・`/gps/filtered` | 名前は `/telemetry/state` に合わせる。型は独自メッセージのパッケージ `trc_msgs` を作って決める（中身は 9 章の項目）。`/localization/pose` は増やさず `/odometry/global` を使いたい |
-| 8 | カメラ画像 | `/camera/image_raw` | `/camera/image` | `/camera/image_raw` に合わせる（ソフト側で直す） |
-| 9 | 車輪の速さの単位・周期・途絶時の扱い | 未定 | 5 章（車輪の軸 [rad/s]、20 Hz、途絶 0.3 秒で停止 🔶） | 5 章の案で決めてほしい |
-| 10 | バッテリー・緊急停止・異常 | 項目なし | `/drive/battery`・`/estop/active`・`/drive/fault`（5 章） | マイコン（STM32）から出してほしい |
+| 1 | 速度指令 → 車輪の速さの変換 | MCU ブリッジが `/cmd_vel` を受け取る | MCU ブリッジを 2 つに分けた：Jetson 側の `base_driver`（`/cmd_vel` → `/wheel/command`、寸法は `drive.yaml`）と、マイコンとの通信（未作成）。外から見ると設計資料のとおり | マイコンとの通信方式（6 章） |
+| 2 | 車輪オドメトリ | `/wheel/odometry`（nav_msgs/Odometry） | `base_driver` が `/wheel/odometry` を出す（`/wheel/odom` から改名）。マイコンからは `/wheel/state` | — |
+| 3 | `/cmd_vel` の型 | `geometry_msgs/TwistStamped` | `/cmd_vel`・`/cmd_vel_nav`・`/cmd_vel_auto`・`/cmd_vel_teleop` をすべて TwistStamped にした | — |
+| 4 | テレオペと走行モード | `/joy` → `/cmd_vel_teleop`、`/drive/mode`、`/cmd_vel_auto` → 駆動指令の選択 → `/cmd_vel` | そのとおり作った（teleop_twist_joy、`drive_mode_node`、`cmd_selector_node`、`trc_msgs/DriveMode`）。`/control_mode` はやめて `/drive/mode` に一本化 | ゲームパッドの機種・ボタンの番号、実機での途絶の判定 |
+| 5 | GNSS | `/gnss/best`、`/diagnostics`、`/gnss/velocity` | `/gnss/best` と `/diagnostics`（`fix_mode`）だけを読むようにした。`/gnss/quality` はソフト側（`gnss_adapter`）で作る | `/gnss/velocity` を使うか |
+| 6 | 外付けジャイロ | `/gyro/imu`（ヨー角と `angular_velocity.z`） | 位置推定に `yaw_rate_source:=gyro` を足した（回転の速さだけ使う。坂での傾きは L2 の加速度計で割り戻す）。シミュレーターも `/gyro/imu` を出す。**既定はまだ L2 内蔵 IMU** | 機種の決定、取付の向き、周期。実機のデータで比べてから既定を切り替える |
+| 7 | 地上局に送る状態 | `/telemetry/state`（`trc_msgs/RoverState`）、`/localization/pose` | そのとおり作った（`telemetry_node`、`localization_pose_node`） | 回線ごとに送る項目・周期（LoRa は数十バイト以内） |
+| 8 | カメラ画像 | `/camera/image_raw` | マーカー検出が `/camera/image_raw` を読むようにした | カメラの機種 |
+| 9 | 車輪の速さの単位・周期・途絶時の扱い | 未定 | 5 章の案のまま | 決めてほしい |
+| 10 | バッテリー・緊急停止・異常 | 項目なし | 5 章の案のまま。`/telemetry/state` にも入れた | マイコンから出してほしい |
 
 ### 11.3 設計資料で分かったこと（この表に反映する予定）
 

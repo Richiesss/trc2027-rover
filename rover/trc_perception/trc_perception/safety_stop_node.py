@@ -1,8 +1,8 @@
 """前方に障害物があるときに前進を止める安全装置。
 
-走行制御（自律走行・手動操作）の速度指令と、モータ（シミュレーションではにせのローバー）の間にはさむ。
+自律走行の速度指令と、駆動指令の選択（cmd_selector_node）の間にはさむ。
 
-  cmd_vel_in （走行制御から） ──▶ safety_stop ──▶ cmd_vel_out （モータへ）
+  cmd_vel_in （経路計画から /cmd_vel_nav） ──▶ safety_stop ──▶ cmd_vel_out （/cmd_vel_auto → 駆動指令の選択）
                                        ▲
                           /obstacles/stop（obstacle_detector から）
 
@@ -10,15 +10,15 @@
   - /obstacles/stop が true の間は、前進（linear.x > 0）を 0 にする。
     その場での回転と後退はそのまま通す（障害物から向きを変えて抜け出せるように）
   - /obstacles/stop が stop_timeout 秒以上来ていなければ、障害物検出が止まったとみなして前進を止める（安全側）
-  - cmd_vel_in が来たときだけ出力する（指令が途切れたときの停止はモータ側の指令切れの扱いに任せる）
+  - cmd_vel_in が来たときだけ出力する（指令が途切れたときの停止は、駆動指令の選択とモータ側の指令切れの扱いに任せる）
 
 出力:
-  cmd_vel_out     geometry_msgs/Twist
+  cmd_vel_out     geometry_msgs/TwistStamped（入力と同じ header）
   /safety/active  std_msgs/Bool       前進を止めているとき true
 """
 
 import rclpy
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import TwistStamped
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import Bool
@@ -39,10 +39,10 @@ class SafetyStop(Node):
         self.stop = False
         self.stop_time = None
         self.active = None        # いま止めている理由（止めていなければ None）
-        self.out_pub = self.create_publisher(Twist, 'cmd_vel_out', 10)
+        self.out_pub = self.create_publisher(TwistStamped, 'cmd_vel_out', 10)
         self.active_pub = self.create_publisher(Bool, '/safety/active', 10)
         self.create_subscription(Bool, '/obstacles/stop', self.on_stop, 10)
-        self.create_subscription(Twist, 'cmd_vel_in', self.on_cmd, 10)
+        self.create_subscription(TwistStamped, 'cmd_vel_in', self.on_cmd, 10)
         self.get_logger().info('安全停止: 前方に障害物があるときは前進を止めます（回転・後退は通す）')
 
     def on_stop(self, msg: Bool):
@@ -58,12 +58,14 @@ class SafetyStop(Node):
             return True, '障害物の情報が来ていない'
         return self.stop, '障害物'
 
-    def on_cmd(self, msg: Twist):
+    def on_cmd(self, msg: TwistStamped):
         blocked, reason = self.blocked()
-        lx, az, active = filter_command(msg.linear.x, msg.angular.z, blocked)
-        out = Twist()
-        out.linear.x, out.linear.y, out.linear.z = lx, msg.linear.y, msg.linear.z
-        out.angular.x, out.angular.y, out.angular.z = msg.angular.x, msg.angular.y, az
+        t = msg.twist
+        lx, az, active = filter_command(t.linear.x, t.angular.z, blocked)
+        out = TwistStamped()
+        out.header = msg.header
+        out.twist.linear.x, out.twist.linear.y, out.twist.linear.z = lx, t.linear.y, t.linear.z
+        out.twist.angular.x, out.twist.angular.y, out.twist.angular.z = t.angular.x, t.angular.y, az
         self.out_pub.publish(out)
         self.active_pub.publish(Bool(data=active))
         state = reason if active else None

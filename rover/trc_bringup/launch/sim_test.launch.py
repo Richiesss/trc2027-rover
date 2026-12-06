@@ -13,7 +13,8 @@
 起動するもの:
   - local_planner     : 目標（waypoints）へ向かって、障害物をよけながら進む速度指令を出す（driver:=planner、既定）
     scripted_driver   : 決まった道筋の速度指令を出す（直進 12 秒 → 左に曲がり続ける）（driver:=script）
-  - safety_stop       : 前方に障害物があれば前進を止める（safety:=false で通り抜ける）
+  - safety_stop       : 前方に障害物があれば前進を止める（safety:=false で通り抜ける）→ /cmd_vel_auto
+  - drive_mode・cmd_selector : 走行モード（initial_mode、既定 auto）に応じて /cmd_vel_auto を /cmd_vel に通す
   - base_driver       : /cmd_vel → 左右の車輪の指令（/wheel/command）、エンコーダ → 車輪オドメトリ（drive:=wheels、既定）
   - fake_sensors_node : 車輪の指令で動き（マイコンの代わり。エンコーダ・電流・電圧・緊急停止も返す）、
                         仮想フィールドの点群（/unilidar/cloud）・IMU・GNSS を出す
@@ -52,7 +53,7 @@ def generate_launch_description():
     # 安全停止を使う = 障害物検出も安全停止も true
     use_safety = PythonExpression(["'", LaunchConfiguration('obstacles'), "'.lower() == 'true' and '",
                                    LaunchConfiguration('safety'), "'.lower() == 'true'"])
-    cmd_topic = PythonExpression(["'/cmd_vel_nav' if (", use_safety, ") else '/cmd_vel'"])
+    cmd_topic = PythonExpression(["'/cmd_vel_nav' if (", use_safety, ") else '/cmd_vel_auto'"])
     return LaunchDescription([
         DeclareLaunchArgument('heading_deg', default_value='90.0',
                               description='にせのローバーのスタートの向き（東から反時計回り）'),
@@ -82,6 +83,10 @@ def generate_launch_description():
                               description='LiDAR の点群が止まる "開始秒:続く秒; ..."'),
         DeclareLaunchArgument('imu_bias', default_value='0.0',
                               description='IMU の回転の速さのずれ [rad/s]'),
+        DeclareLaunchArgument('yaw_rate_source', default_value='imu',
+                              description='位置推定の向きの変わる速さの元: imu（L2 内蔵 IMU）/ gyro（外付けジャイロ /gyro/imu）'),
+        DeclareLaunchArgument('gyro_bias', default_value='0.0',
+                              description='外付けジャイロの回転の速さのずれ [rad/s]'),
         # --- 砂地の試験（fake_terrain.py）---
         DeclareLaunchArgument('terrain', default_value='flat',
                               description='地形: flat（ゆるい起伏・車体は水平）/ dunes（登れる砂丘）/ hill（コースの途中に大きな砂丘）/ steep（登れない砂丘）/ pit（くぼみ）'),
@@ -114,18 +119,28 @@ def generate_launch_description():
                               description='試験用：この秒数のあと Jetson の駆動ノードが指令を送らなくなる（マイコン側で止まるか）'),
         DeclareLaunchArgument('safety', default_value='true',
                               description='true で、前方に障害物があるときに前進を止める（obstacles:=true のときだけ）'),
+        DeclareLaunchArgument('initial_mode', default_value='auto',
+                              description='走行モード: auto（自律）/ stop / teleop（ゲームパッドはつながないので、すぐ stop になる）'),
 
         IncludeLaunchDescription(
             PathJoinSubstitution([FindPackageShare('trc_bringup'), 'launch', 'localization.launch.py']),
             launch_arguments={
                 'lidar_odom_topic': '/kiss/odometry',
                 'log_history': LaunchConfiguration('log_history'),
+                'yaw_rate_source': LaunchConfiguration('yaw_rate_source'),
             }.items(),
         ),
         IncludeLaunchDescription(
             PathJoinSubstitution([FindPackageShare('trc_localization'), 'launch', 'lidar_odometry.launch.py']),
         ),
-        # Jetson 側の駆動：/cmd_vel → 左右の車輪の指令（/wheel/command）、エンコーダ → 車輪オドメトリ（/wheel/odom）
+        # 駆動指令の選択：走行モードに応じて /cmd_vel_auto（自律）を /cmd_vel に通す
+        GroupAction(scoped=True, actions=[
+            IncludeLaunchDescription(
+                PathJoinSubstitution([FindPackageShare('trc_bringup'), 'launch', 'command.launch.py']),
+                launch_arguments={'initial_mode': LaunchConfiguration('initial_mode'), 'joy': 'false'}.items(),
+            ),
+        ]),
+        # Jetson 側の駆動：/cmd_vel → 左右の車輪の指令（/wheel/command）、エンコーダ → 車輪オドメトリ（/wheel/odometry）
         GroupAction(scoped=True, condition=IfCondition(PythonExpression(
                 ["'", LaunchConfiguration('drive'), "' == 'wheels'"])), actions=[
             IncludeLaunchDescription(
@@ -159,7 +174,7 @@ def generate_launch_description():
         # TF（取付位置）と KISS-ICP がそろってから、にせのセンサを動かし始める
         TimerAction(period=3.0, actions=[
             # 運転手：planner（目標へ向かって障害物をよける）か script（決まった道筋）。
-            # 安全停止を使うときは /cmd_vel_nav に出し、safety_stop を通して /cmd_vel へ
+            # 安全停止を使うときは /cmd_vel_nav に出し、safety_stop を通して /cmd_vel_auto へ
             Node(
                 package='trc_navigation', executable='local_planner_node', name='local_planner',
                 # mission を指定したときは、ウェイポイントは mission_node から受け取る
@@ -195,6 +210,7 @@ def generate_launch_description():
                     'gnss_jump': ParameterValue(LaunchConfiguration('gnss_jump'), value_type=str),
                     'lidar_drop': ParameterValue(LaunchConfiguration('lidar_drop'), value_type=str),
                     'imu_bias': ParameterValue(LaunchConfiguration('imu_bias'), value_type=float),
+                    'gyro_bias': ParameterValue(LaunchConfiguration('gyro_bias'), value_type=float),
                     'terrain': ParameterValue(LaunchConfiguration('terrain'), value_type=str),
                     'slip': ParameterValue(LaunchConfiguration('slip'), value_type=float),
                     'soft_sand': ParameterValue(LaunchConfiguration('soft_sand'), value_type=str),
