@@ -1,5 +1,8 @@
 # sandbox/
 sandbox/lidar/unilidar_sdk2/
+
+# ハード担当の設計資料（別リポジトリ tikutikuwa/TRC2027_Doc を手元に clone したもの）
+docs/TRC2027_Doc/
 *.csv
 *.pcd
 
