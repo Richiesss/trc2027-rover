@@ -136,7 +136,7 @@ def generate_launch_description():
         # 駆動指令の選択：走行モードに応じて /cmd_vel_auto（自律）を /cmd_vel に通す
         GroupAction(scoped=True, actions=[
             IncludeLaunchDescription(
-                PathJoinSubstitution([FindPackageShare('trc_bringup'), 'launch', 'command.launch.py']),
+                PathJoinSubstitution([FindPackageShare('trc_drive'), 'launch', 'command.launch.py']),
                 launch_arguments={'initial_mode': LaunchConfiguration('initial_mode'), 'joy': 'false'}.items(),
             ),
         ]),
@@ -144,28 +144,28 @@ def generate_launch_description():
         GroupAction(scoped=True, condition=IfCondition(PythonExpression(
                 ["'", LaunchConfiguration('drive'), "' == 'wheels'"])), actions=[
             IncludeLaunchDescription(
-                PathJoinSubstitution([FindPackageShare('trc_bringup'), 'launch', 'drive.launch.py']),
+                PathJoinSubstitution([FindPackageShare('trc_drive'), 'launch', 'drive.launch.py']),
                 launch_arguments={'freeze_at': LaunchConfiguration('driver_freeze')}.items(),
             ),
         ]),
         # scoped：読み込み先の引数（safety など）が、こちらの同じ名前の設定を上書きしないように
         GroupAction(scoped=True, condition=IfCondition(LaunchConfiguration('obstacles')), actions=[
             IncludeLaunchDescription(
-                PathJoinSubstitution([FindPackageShare('trc_bringup'), 'launch', 'perception.launch.py']),
+                PathJoinSubstitution([FindPackageShare('trc_perception'), 'launch', 'perception.launch.py']),
                 launch_arguments={'safety': use_safety}.items(),
             ),
         ]),
         # 表示用：道筋と誤差
         Node(
-            package='trc_localization', executable='path_publisher_node', name='localization_path',
+            package='trc_sim', executable='path_publisher_node', name='localization_path',
             remappings=[('odometry', '/odometry/global'), ('path', '/localization/path')],
         ),
         Node(
-            package='trc_localization', executable='path_publisher_node', name='gnss_path',
+            package='trc_sim', executable='path_publisher_node', name='gnss_path',
             parameters=[{'min_distance': 0.0}],
             remappings=[('odometry', '/odometry/gps'), ('path', '/gnss/path')],
         ),
-        Node(package='trc_localization', executable='position_error_node', name='position_error'),
+        Node(package='trc_sim', executable='position_error_node', name='position_error'),
         Node(
             package='foxglove_bridge', executable='foxglove_bridge', name='foxglove_bridge',
             parameters=[{'port': LaunchConfiguration('foxglove_port'), 'address': '0.0.0.0'}],
@@ -175,27 +175,23 @@ def generate_launch_description():
         TimerAction(period=3.0, actions=[
             # 運転手：planner（目標へ向かって障害物をよける）か script（決まった道筋）。
             # 安全停止を使うときは /cmd_vel_nav に出し、safety_stop を通して /cmd_vel_auto へ
+            # mission を指定したときは、ウェイポイントは mission_node から受け取る（trc_navigation の launch が決める）
+            GroupAction(scoped=True, condition=IfCondition(PythonExpression(
+                    ["'", LaunchConfiguration('driver'), "' == 'planner'"])), actions=[
+                IncludeLaunchDescription(
+                    PathJoinSubstitution([FindPackageShare('trc_navigation'), 'launch', 'navigation.launch.py']),
+                    launch_arguments={'mission': LaunchConfiguration('mission'),
+                                      'waypoints': LaunchConfiguration('waypoints'),
+                                      'cmd_out': cmd_topic}.items(),
+                ),
+            ]),
             Node(
-                package='trc_navigation', executable='local_planner_node', name='local_planner',
-                # mission を指定したときは、ウェイポイントは mission_node から受け取る
-                parameters=[{'waypoints': ParameterValue(PythonExpression(
-                    ["'' if '", LaunchConfiguration('mission'), "' else '", LaunchConfiguration('waypoints'), "'"]),
-                    value_type=str)}],
-                remappings=[('cmd_vel', cmd_topic)],
-                condition=IfCondition(PythonExpression(["'", LaunchConfiguration('driver'), "' == 'planner'"])),
-            ),
-            Node(
-                package='trc_navigation', executable='mission_node', name='mission',
-                parameters=[{'mission_file': LaunchConfiguration('mission')}],
-                condition=IfCondition(PythonExpression(["'", LaunchConfiguration('mission'), "' != ''"])),
-            ),
-            Node(
-                package='trc_localization', executable='scripted_driver_node', name='scripted_driver',
+                package='trc_sim', executable='scripted_driver_node', name='scripted_driver',
                 remappings=[('cmd_vel', cmd_topic)],
                 condition=IfCondition(PythonExpression(["'", LaunchConfiguration('driver'), "' == 'script'"])),
             ),
             Node(
-                package='trc_localization', executable='fake_sensors_node', name='fake_sensors',
+                package='trc_sim', executable='fake_sensors_node', name='fake_sensors',
                 parameters=[{
                     'publish_cloud': True,
                     'drive_mode': 'cmd_vel',

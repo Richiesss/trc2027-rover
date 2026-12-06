@@ -33,7 +33,7 @@ if ! flock -n 9; then
 fi
 
 # 自分のシミュレーター（sim_view など）が動いていたら回さない（シナリオ試験は自分のノードを止めてから始めるため）
-PATTERN='ekf_node|navsat_transform_node|kiss_icp_node|foxglove_bridge|trc_(localization|logging|gnss|perception|navigation|drive)/lib|ros2 launch trc_bringup'
+PATTERN='ekf_node|navsat_transform_node|kiss_icp_node|foxglove_bridge|trc_(localization|logging|gnss|perception|navigation|drive|sim)/lib|ros2 launch trc_bringup'
 if pgrep -u "$(id -u)" -f "$PATTERN" >/dev/null; then
   log "自分の ROS のノードが動いているので、今回は回しません:"
   pgrep -a -u "$(id -u)" -f "$PATTERN" | head -5

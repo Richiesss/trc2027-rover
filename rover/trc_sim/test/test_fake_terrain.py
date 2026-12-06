@@ -2,8 +2,8 @@ import math
 
 import numpy as np
 
-from trc_localization import fake_terrain as ft
-from trc_localization import fake_world as fw
+from trc_sim import fake_terrain as ft
+from trc_sim import fake_world as fw
 
 
 def test_flat_terrain_is_old_ripple():

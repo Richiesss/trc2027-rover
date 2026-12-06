@@ -117,7 +117,7 @@ def load_mission(path: str) -> List[Step]:
 def goal_id_from_image(path: str) -> int:
     """ゴール付近の画像（運営が配る）に写っているマーカーの ID を読む。1 つだけ写っていなければエラー。"""
     import cv2
-    from trc_perception.aruco_math import ids_in_image
+    from trc_navigation.goal_image import ids_in_image
     img = cv2.imread(path)
     if img is None:
         raise ValueError(f'ゴールの画像を読めません: {path}')

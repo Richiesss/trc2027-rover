@@ -1,8 +1,8 @@
 """障害物検出（LiDAR の点群 → 地面を取り除く → 障害物・前方距離・停止信号）。
 
-  ros2 launch trc_bringup perception.launch.py
-  ros2 launch trc_bringup perception.launch.py stop_distance:=1.0
-  ros2 launch trc_bringup perception.launch.py safety:=true   # 安全停止も入れる
+  ros2 launch trc_perception perception.launch.py
+  ros2 launch trc_perception perception.launch.py stop_distance:=1.0
+  ros2 launch trc_perception perception.launch.py safety:=true   # 安全停止も入れる
 
 safety:=true のときは safety_stop_node を起動し、経路計画の指令（cmd_in、既定 /cmd_vel_nav）を
 障害物に応じて止めてから cmd_out（既定 /cmd_vel_auto、駆動指令の選択へ）に出す。

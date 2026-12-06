@@ -138,7 +138,7 @@ HALF_LENGTH = 0.6                   # 機体の長さ 1.2 m（規定の上限）
 HALF_WIDTH = 0.4                    # 機体の幅 0.8 m の半分（この距離より近い低い物は、車体の下を通った）
 
 NODE_PATTERN = ('ekf_node|navsat_transform_node|kiss_icp_node|robot_state_publisher|foxglove_bridge|'
-                'trc_(localization|logging|gnss|perception|navigation|drive)/lib|ros2 launch trc_bringup')
+                'trc_(localization|logging|gnss|perception|navigation|drive|sim)/lib|ros2 launch trc_bringup')
 
 
 def stop_leftovers():
@@ -435,9 +435,9 @@ def run_one(node, sc: Scenario, log_dir: Path, timeout_scale: float, extra_args=
     crossed = ''
     score = ''
     if sc.course:
-        from trc_localization import fake_world as fw
+        from trc_sim import fake_world as fw
         from trc_navigation import mission as ms
-        from trc_localization import fake_course
+        from trc_sim import fake_course
         spec = fake_course.get_course(sc.course)
         results = []
         for step in spec['route']:
@@ -542,7 +542,7 @@ def parse_seeds(text: str):
 
 def random_scenario(seed: int, search: bool = False) -> Scenario:
     """乱数のコース seed を回すシナリオ。地形・物体・スタートの向き・ほかのローバーはコースが決める。"""
-    from trc_localization import fake_course
+    from trc_sim import fake_course
     c = fake_course.random_course(seed)
     name = f'search_{seed}' if search else f'random_{seed}'
     desc = ('（カメラで探す）' if search else '') + ' / '.join(c['info'])

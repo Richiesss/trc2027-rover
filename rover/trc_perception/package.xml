@@ -17,8 +17,14 @@
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-opencv</exec_depend>  <!-- ArUco の検出（cv2.aruco） -->
 
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
   <test_depend>python3-pytest</test_depend>
-  <test_depend>trc_localization</test_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <test_depend>trc_sim</test_depend>  <!-- 試験で仮想フィールド（fake_world）を使う -->
 
   <export>
     <build_type>ament_python</build_type>

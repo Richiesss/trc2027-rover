@@ -1,7 +1,7 @@
 """駆動指令の選択まわり（走行モード管理 + 駆動指令の選択 + 手動操作）を起動する。
 
-  ros2 launch trc_bringup command.launch.py                      # 実機：STOP で始め、ゲームパッドで切り替える
-  ros2 launch trc_bringup command.launch.py initial_mode:=auto joy:=false   # シミュレーター
+  ros2 launch trc_drive command.launch.py                      # 実機：STOP で始め、ゲームパッドで切り替える
+  ros2 launch trc_drive command.launch.py initial_mode:=auto joy:=false   # シミュレーター
 
   ゲームパッド /joy ─▶ teleop_twist_joy ─▶ /cmd_vel_teleop ─┐
                └────▶ drive_mode ─▶ /drive/mode ──────────┼▶ cmd_selector ─▶ /cmd_vel（→ base_driver）

@@ -32,8 +32,8 @@ def write_sim_mission(out_dir: str, heading_deg: float = 90.0, lat0: float = DEF
     ゴールはマーカーの ID だけ（goal_area=True なら、おおよその領域も）を書く。マーカーはカメラで探す。
     """
     import numpy as np
-    from trc_localization import fake_course
-    from trc_localization import fake_world as fw
+    from trc_sim import fake_course
+    from trc_sim import fake_world as fw
     spec = fake_course.get_course(course)
     rng = np.random.default_rng(sum(map(ord, course)) if not course.startswith('random:')
                                 else 500 + int(course.split(':')[1]))      # 同じコースなら同じ領域

@@ -24,10 +24,6 @@ setup(
     entry_points={
         'console_scripts': [
             'heading_init_node = trc_localization.heading_init_node:main',
-            'fake_sensors_node = trc_localization.fake_sensors_node:main',
-            'path_publisher_node = trc_localization.path_publisher_node:main',
-            'position_error_node = trc_localization.position_error_node:main',
-            'scripted_driver_node = trc_localization.scripted_driver_node:main',
             'odom_to_twist_node = trc_localization.odom_to_twist_node:main',
             'imu_level_node = trc_localization.imu_level_node:main',
             'gnss_adapter_node = trc_localization.gnss_adapter_node:main',

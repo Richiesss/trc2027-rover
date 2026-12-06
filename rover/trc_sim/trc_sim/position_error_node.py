@@ -16,7 +16,7 @@ from rclpy.node import Node
 from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import Float64
 
-from trc_localization import heading_math as hm
+from trc_sim import geo
 
 
 def stamp_sec(msg) -> float:
@@ -55,7 +55,7 @@ class PositionError(Node):
                 continue                       # 古すぎて補間できない
             (t0, a0, o0), (t1, a1, o1) = self.truth[i - 1], self.truth[i]
             w = 0.0 if t1 == t0 else (t - t0) / (t1 - t0)
-            e, n = hm.latlon_to_local_en(a0 + w * (a1 - a0), o0 + w * (o1 - o0), lat, lon)
+            e, n = geo.latlon_to_local_en(a0 + w * (a1 - a0), o0 + w * (o1 - o0), lat, lon)
             self.pub.publish(Float64(data=math.hypot(e, n)))
 
 

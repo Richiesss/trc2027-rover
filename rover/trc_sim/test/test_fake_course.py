@@ -2,8 +2,8 @@ import math
 
 import numpy as np
 
-from trc_localization import fake_course as fc
-from trc_localization import fake_terrain as ft
+from trc_sim import fake_course as fc
+from trc_sim import fake_terrain as ft
 
 
 def test_same_seed_same_course_and_different_seeds_differ():

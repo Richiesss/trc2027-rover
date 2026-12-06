@@ -63,14 +63,14 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import BatteryState, Imu, JointState, NavSatFix, NavSatStatus, PointCloud2, PointField
 
-from trc_localization import fake_course
-from trc_localization import fake_gnss
-from trc_localization import fake_rovers as fr
-from trc_localization import fake_terrain as ft
-from trc_localization import fake_vehicle as fv
-from trc_localization import fake_world
-from trc_localization import heading_math as hm
-from trc_perception import aruco_math as am
+from trc_sim import fake_course
+from trc_sim import fake_gnss
+from trc_sim import fake_rovers as fr
+from trc_sim import fake_terrain as ft
+from trc_sim import fake_vehicle as fv
+from trc_sim import fake_world
+from trc_sim import geo
+from trc_sim import fake_camera
 
 
 def parse_events(text: str, default_kind: str = None):
@@ -316,8 +316,8 @@ class FakeSensors(Node):
                                    f'指令が {self.mcu_timeout:.1f} 秒来なければ止める）')
         # カメラの ArUco マーカー検出の代わり（本当の位置から、画角・距離・さえぎる物で写るものを選ぶ）
         self.aruco = bool(self.declare_parameter('aruco', True).value)
-        cd = am.CameraParams()
-        self.camera = am.CameraParams(
+        cd = fake_camera.CameraParams()
+        self.camera = fake_camera.CameraParams(
             hfov_deg=float(self.declare_parameter('camera_hfov_deg', cd.hfov_deg, any_number).value),
             max_range=float(self.declare_parameter('camera_max_range', cd.max_range, any_number).value),
             miss_rate=float(self.declare_parameter('camera_miss_rate', cd.miss_rate, any_number).value))
@@ -338,7 +338,7 @@ class FakeSensors(Node):
     def publish_aruco(self, stamp):
         """写っているマーカーを /aruco/detections（base_link 基準、フィールド x, y, z, id）に出す。"""
         x, y = self.enu_to_map(self.e, self.n)
-        found = am.fake_detections((x, y, self.yaw - self.heading0), self.aruco_markers, self.camera,
+        found = fake_camera.fake_detections((x, y, self.yaw - self.heading0), self.aruco_markers, self.camera,
                                    self.aruco_rng, self.aruco_blockers)
         fields = [PointField(name=n, offset=4 * i, datatype=PointField.FLOAT32, count=1)
                   for i, n in enumerate(('x', 'y', 'z', 'id'))]
@@ -487,7 +487,7 @@ class FakeSensors(Node):
             odom.child_frame_id = 'base_link'
             odom.pose.pose.position.x = c * self.e - s * self.n
             odom.pose.pose.position.y = s * self.e + c * self.n
-            qx, qy, qz, qw = hm.quaternion_from_yaw(self.yaw - self.heading0)
+            qx, qy, qz, qw = geo.quaternion_from_yaw(self.yaw - self.heading0)
             odom.pose.pose.orientation.z, odom.pose.pose.orientation.w = qz, qw
             cov = [0.0] * 36
             cov[0] = cov[7] = 1e-4
@@ -537,7 +537,7 @@ class FakeSensors(Node):
             pose.header.stamp = now
             pose.header.frame_id = 'map'
             pose.pose.position.x, pose.pose.position.y = x, y
-            qx, qy, qz, qw = hm.quaternion_from_yaw(self.yaw - self.heading0)
+            qx, qy, qz, qw = geo.quaternion_from_yaw(self.yaw - self.heading0)
             pose.pose.orientation.z, pose.pose.orientation.w = qz, qw
             self.truth_path.poses.append(pose)
             if len(self.truth_path.poses) > 5000:
@@ -716,7 +716,7 @@ class FakeSensors(Node):
             m.ns, m.id, m.type, m.action = 'other_rovers', i, Marker.CUBE, Marker.ADD
             m.pose.position.x, m.pose.position.y = float(x), float(y)
             m.pose.position.z = float(self.terrain.height(c * x - s * y, s * x + c * y)) + fr.HEIGHT / 2
-            _, _, qz, qw = hm.quaternion_from_yaw(yaw)
+            _, _, qz, qw = geo.quaternion_from_yaw(yaw)
             m.pose.orientation.z, m.pose.orientation.w = qz, qw
             m.scale.x, m.scale.y, m.scale.z = fr.LENGTH, fr.WIDTH, fr.HEIGHT
             m.color.r, m.color.g, m.color.b, m.color.a = 0.2, 0.5, 1.0, 0.9
@@ -775,9 +775,9 @@ class FakeSensors(Node):
         msg.header.frame_id = frame
         msg.status.status = status
         msg.status.service = NavSatStatus.SERVICE_GPS
-        msg.latitude = self.lat0 + math.degrees(n / hm.EARTH_RADIUS)
+        msg.latitude = self.lat0 + math.degrees(n / geo.EARTH_RADIUS)
         msg.longitude = self.lon0 + math.degrees(
-            e / (hm.EARTH_RADIUS * math.cos(math.radians(self.lat0))))
+            e / (geo.EARTH_RADIUS * math.cos(math.radians(self.lat0))))
         msg.altitude = 30.0 + (error[2] if error is not None else 0.0)
         var = max(sigma, 0.02) ** 2
         msg.position_covariance = [var, 0.0, 0.0, 0.0, var, 0.0, 0.0, 0.0, 4 * var]
