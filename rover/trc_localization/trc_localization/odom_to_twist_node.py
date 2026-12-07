@@ -24,14 +24,14 @@ IMU との食い違い（何もない台地の上などで、点群の合わせ�
   間違った速度が EKF に入ると、GNSS の位置と食い違う分を「向きのずれ」で埋めようとして、向きが 10〜40° ずれた。
   そこで、同じ時間の IMU の回転量と max_yaw_mismatch [rad/s] 以上違う値・横向きに速すぎる値も、跳んだものとして捨てる。
 
-車輪のエンコーダ（wheel_odom、base_driver_node の /wheel/odom）が来ていれば、速度指令の代わりに
+車輪のエンコーダ（wheel_odom、base_driver_node の /wheel/odometry）が来ていれば、速度指令の代わりに
 車輪の回転から求めた速さを使う（指令より正確：加減速の遅れ・最高速度の頭打ちが入っている）。
 空転の割合は「1 − LiDAR オドメトリの速さ / 車輪の速さ」で、本当の空転率になる（wheel_slip に出す）。
 
 入力:  odometry          nav_msgs/Odometry（pose だけ使う）
        wheel_odom        nav_msgs/Odometry（車輪の回転から求めた速さ。なければ速度指令を使う）
        imu               sensor_msgs/Imu（回転の速さ。LiDAR オドメトリの回転と比べる）
-       cmd_vel           geometry_msgs/Twist（モータへの速度指令）
+       cmd_vel           geometry_msgs/TwistStamped（モータへの最終の速度指令）
        lidar_degenerate  std_msgs/Bool（true の間は速度指令から速度を作る）
 出力:  twist        nav_msgs/Odometry（twist だけ有効、child_frame_id は base_frame）
 """
@@ -39,7 +39,7 @@ IMU との食い違い（何もない台地の上などで、点群の合わせ�
 import math
 
 import rclpy
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Bool, Float64
@@ -99,7 +99,7 @@ class OdomToTwist(Node):
         self.create_subscription(Imu, 'imu', self.on_imu, 50)
         self.pub = self.create_publisher(Odometry, 'twist', 10)
         self.create_subscription(Odometry, 'odometry', self.on_odom, 20)
-        self.create_subscription(Twist, 'cmd_vel', self.on_cmd, 10)
+        self.create_subscription(TwistStamped, 'cmd_vel', self.on_cmd, 10)
         self.create_subscription(Odometry, 'wheel_odom', self.on_wheel, 20)
         self.slip_pub = self.create_publisher(Float64, 'wheel_slip', 5)
         self.create_subscription(Bool, 'lidar_degenerate', self.on_degenerate, 10)
@@ -118,8 +118,8 @@ class OdomToTwist(Node):
             return None
         return sum(vals) / len(vals)
 
-    def on_cmd(self, msg: Twist):
-        self.cmd = (msg.linear.x, msg.angular.z, self.get_clock().now())
+    def on_cmd(self, msg: TwistStamped):
+        self.cmd = (msg.twist.linear.x, msg.twist.angular.z, self.get_clock().now())
 
     def on_degenerate(self, msg: Bool):
         if msg.data != self.degenerate:

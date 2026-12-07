@@ -51,3 +51,10 @@ def test_mission_status_column():
         mission_status='CP1 の奥（通過） に着きました（2/5）')
     d = dict(zip(history.COLUMNS, row))
     assert d['mission_status'] == 'CP1 の奥（通過） に着きました（2/5）'
+
+
+def test_drive_mode_name():
+    assert history.drive_mode_name(0) == 'stop'
+    assert history.drive_mode_name(1) == 'auto'
+    assert history.drive_mode_name(2) == 'teleop'
+    assert history.drive_mode_name(9) == '9'

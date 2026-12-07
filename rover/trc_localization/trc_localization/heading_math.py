@@ -65,3 +65,22 @@ def level_yaw_rate(omega, accel) -> float:
     if n < 1e-6:
         return float(omega[2])
     return (float(omega[0]) * ax + float(omega[1]) * ay + float(omega[2]) * az) / n
+
+
+def single_axis_yaw_rate(rate: float, axis, accel, min_cos: float = 0.5) -> float:
+    """1 軸のジャイロ（外付けジャイロ TM210 など。軸 axis まわりの回転の速さ rate）から、水平面での向きの変わる速さ。
+
+    車体が真上の軸まわりに回っているとすると、傾いたジャイロの軸に出るのは cos(軸と真上のなす角) 倍。
+    それで割り戻す。axis と accel（加速度計の読み、ならしたもの）は同じ座標系。
+    傾きが大きすぎる（cos が min_cos 未満）・加速度が分からないときは、割り戻さずそのまま返す。
+    """
+    ax, ay, az = (float(v) for v in accel)
+    n = math.sqrt(ax * ax + ay * ay + az * az)
+    ux, uy, uz = (float(v) for v in axis)
+    nu = math.sqrt(ux * ux + uy * uy + uz * uz)
+    if n < 1e-6 or nu < 1e-6:
+        return float(rate)
+    c = (ux * ax + uy * ay + uz * az) / (n * nu)
+    if c < min_cos:
+        return float(rate)
+    return float(rate) / c

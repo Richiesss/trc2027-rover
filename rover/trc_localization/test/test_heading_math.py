@@ -68,3 +68,18 @@ def test_level_yaw_rate_on_slope():
     assert abs(gyro[2] - 0.5 * math.cos(th)) < 1e-9
     assert abs(hm.level_yaw_rate(gyro, acc) - 0.5) < 1e-9
     assert abs(hm.level_yaw_rate([0.0, 0.0, 0.3], [0.0, 0.0, 9.81]) - 0.3) < 1e-12
+
+
+def test_single_axis_yaw_rate():
+    import numpy as np
+    # 平らなら、そのまま
+    assert math.isclose(hm.single_axis_yaw_rate(0.3, (0, 0, 1), (0, 0, 9.8)), 0.3)
+    # 20° 傾いた車体が真上の軸まわりに 0.3 rad/s で回る：車体の z 軸のジャイロには cos 20° 倍しか出ない
+    th = math.radians(20.0)
+    rot = np.array([[math.cos(th), 0, math.sin(th)], [0, 1, 0], [-math.sin(th), 0, math.cos(th)]])  # 車体 → 世界
+    gyro_z = (rot.T @ np.array([0.0, 0.0, 0.3]))[2]
+    accel = rot.T @ np.array([0.0, 0.0, 9.81])
+    assert math.isclose(hm.single_axis_yaw_rate(gyro_z, (0, 0, 1), accel), 0.3, rel_tol=1e-9)
+    # 傾きすぎ・加速度なしは割り戻さない
+    assert hm.single_axis_yaw_rate(0.3, (0, 0, 1), (9.8, 0, 0.1)) == 0.3
+    assert hm.single_axis_yaw_rate(0.3, (0, 0, 1), (0, 0, 0)) == 0.3

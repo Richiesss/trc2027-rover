@@ -1,10 +1,10 @@
-"""センサ側を起動する: 取付位置（TF）と GNSS ドライバ（大塚さんの gnss_fix）。
+"""センサ側を起動する: 取付位置（TF）と GNSS ドライバ（ハード担当の gnss_fix）。
 
   ros2 launch trc_bringup sensors.launch.py
   ros2 launch trc_bringup sensors.launch.py gnss_port:=/dev/ttyACM0
 
 gnss_fix は ~/trc2027/deps_ws/src に clone してビルドしておく（docs/setup-native.md 参照）。
-出力（/gnss, /gnss/fix, /gnss/clas, /gnss/best など）は、位置推定の gnss_adapter_node が受け取る。
+出力のうち /gnss/best と /diagnostics を、位置推定の gnss_adapter_node が受け取る。
 frame_id は URDF のアンテナ座標系 gnss_link にそろえる。
 
 LiDAR のドライバ（unilidar_sdk2）は別のワークスペースでビルドして別に起動する。

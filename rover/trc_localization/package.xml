@@ -14,6 +14,7 @@
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>robot_localization</exec_depend>
   <exec_depend>std_msgs</exec_depend>
+  <exec_depend>diagnostic_msgs</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <!-- fake_sensors_node は trc_perception.aruco_math を使う（trc_perception がこのパッケージに依存しているので、ここには書かない） -->
   <exec_depend>tf2_ros_py</exec_depend>

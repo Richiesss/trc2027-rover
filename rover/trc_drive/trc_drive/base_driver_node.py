@@ -1,6 +1,9 @@
 """Jetson 側の駆動ノード：速度指令 → 左右の車輪の目標速度、車輪のエンコーダ → 車輪オドメトリ。
 
-構成（大塚さんと決めた分担）:
+ハード担当の設計資料（TRC2027_Doc）の「MCU ブリッジ」の Jetson 側の半分。/cmd_vel を受け取り、/wheel/odometry を出す。
+もう半分（マイコンとの通信ノード、未作成）とは /wheel/command・/wheel/state でつなぐ。
+
+構成（ハード担当と決めた分担）:
   Jetson（このノード）: /cmd_vel を左右の車輪の目標の回転の速さに直して、マイコン（または RoboClaw）へ送る。
                          指令が timeout 秒（0.5 s）来なければ 0 を送る。
   マイコン以下          : 各輪の速度のフィードバック制御、通信が途切れたときの停止、緊急停止（目標を 0 にする）。
@@ -8,14 +11,14 @@
   シミュレーターでは fake_sensors_node（drive_input:=wheels）がマイコンの代わりをする。
   実機では、マイコンとの通信ノード（UART など。未作成）が /wheel/command を受けて /wheel/state などを返す。
 
-入力:  /cmd_vel        geometry_msgs/Twist（安全停止を通った指令）
+入力:  /cmd_vel        geometry_msgs/TwistStamped（駆動指令の選択 cmd_selector_node が選んだ最終の指令）
        /wheel/state    sensor_msgs/JointState（各輪。name に left / right。position [rad]・velocity [rad/s]・effort [A]）
 出力:  /wheel/command  sensor_msgs/JointState（name = [left, right]、velocity [rad/s]）rate [Hz] で送り続ける
-       /wheel/odom     nav_msgs/Odometry（車輪の回転から求めた車体の速さ。twist だけ。空転すると多めに出る）
+       /wheel/odometry nav_msgs/Odometry（車輪の回転から求めた車体の速さ。twist だけ。空転すると多めに出る）
 """
 
 import rclpy
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -47,8 +50,8 @@ class BaseDriver(Node):
         self.start = self.now_s()
         self.frozen = False
         self.cmd_pub = self.create_publisher(JointState, '/wheel/command', 10)
-        self.odom_pub = self.create_publisher(Odometry, '/wheel/odom', 20)
-        self.create_subscription(Twist, '/cmd_vel', self.on_cmd, 10)
+        self.odom_pub = self.create_publisher(Odometry, '/wheel/odometry', 20)
+        self.create_subscription(TwistStamped, '/cmd_vel', self.on_cmd, 10)
         self.create_subscription(JointState, '/wheel/state', self.on_state, 20)
         self.create_timer(1.0 / self.rate, self.tick)
         self.get_logger().info(
@@ -58,8 +61,8 @@ class BaseDriver(Node):
     def now_s(self) -> float:
         return self.get_clock().now().nanoseconds * 1e-9
 
-    def on_cmd(self, msg: Twist):
-        self.cmd = (msg.linear.x, msg.angular.z)
+    def on_cmd(self, msg: TwistStamped):
+        self.cmd = (msg.twist.linear.x, msg.twist.angular.z)
         self.cmd_time = self.now_s()
 
     def tick(self):

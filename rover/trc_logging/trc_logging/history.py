@@ -19,9 +19,17 @@ COLUMNS = [
     'cmd_linear',      # 制御指令：前後の速さ [m/s]
     'cmd_angular',     # 制御指令：旋回の速さ [rad/s]
     'cmd_age_sec',     # 最後に制御指令を受け取ってからの時間 [s]
-    'control_mode',    # 運転の種類（auto / command / remote など。送られていなければ空欄）
+    'control_mode',    # 走行モード（/drive/mode：auto / teleop / stop。送られていなければ空欄）
     'mission_status',  # ミッションの状態（/mission/status。例「CP1 の奥（通過） に着きました（2/5）」）
 ]
+
+
+DRIVE_MODE_NAMES = {0: 'stop', 1: 'auto', 2: 'teleop'}   # trc_msgs/DriveMode の定数
+
+
+def drive_mode_name(mode: int) -> str:
+    """走行モードの番号を、CSV に書く名前にする（知らない番号はそのまま）。"""
+    return DRIVE_MODE_NAMES.get(mode, str(mode))
 
 
 def enu_yaw_to_compass_deg(yaw_enu: float) -> float:

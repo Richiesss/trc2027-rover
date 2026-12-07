@@ -23,6 +23,12 @@ TOPICS = [
     '/gnss/velocity',
     '/gnss/time_reference',
     '/diagnostics',           # gnss_fix の受信機の状態
+    '/gyro/imu',              # 外付けジャイロ
+    '/wheel/state',           # 各輪のエンコーダ（マイコンから）
+    '/wheel/odometry',        # 車輪オドメトリ
+    '/joy',                   # ゲームパッド
+    '/drive/mode',            # 走行モード
+    '/cmd_vel',               # 最終の速度指令
     '/tf_static',
 ]
 
