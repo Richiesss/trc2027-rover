@@ -7,7 +7,6 @@
   <maintainer email="richiesss@users.noreply.github.com">Ryo Shimano</maintainer>
   <license>Apache-2.0</license>
 
-  <exec_depend>visualization_msgs</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>nav_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
@@ -16,7 +15,6 @@
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>diagnostic_msgs</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
-  <!-- fake_sensors_node は trc_perception.aruco_math を使う（trc_perception がこのパッケージに依存しているので、ここには書かない） -->
   <exec_depend>tf2_ros_py</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>

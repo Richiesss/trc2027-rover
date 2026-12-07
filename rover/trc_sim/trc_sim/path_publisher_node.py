@@ -1,6 +1,6 @@
 """nav_msgs/Odometry を受け取り、通った道筋を nav_msgs/Path にして配信する（可視化用）。
 
-  ros2 run trc_localization path_publisher_node --ros-args \\
+  ros2 run trc_sim path_publisher_node --ros-args \\
       -r odometry:=/odometry/global -r path:=/localization/path
 
 min_distance [m] 以上動いたときだけ点を足し、max_points を超えたら古い点から捨てる。

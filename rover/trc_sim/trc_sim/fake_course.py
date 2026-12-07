@@ -29,8 +29,8 @@ import math
 
 import numpy as np
 
-from trc_localization import fake_world
-from trc_localization.fake_world import _box
+from trc_sim import fake_world
+from trc_sim.fake_world import _box
 
 FIELD = ((-3.0, 49.0), (-27.0, 42.0))
 FREE = ((5.0, 45.0), (-22.0, 20.0))          # チェックポイント・ゴールを置く範囲（自由設計ゾーン）

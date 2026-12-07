@@ -1,4 +1,4 @@
-from trc_localization import fake_vehicle as fv
+from trc_sim import fake_vehicle as fv
 
 
 def run(veh, v, w, seconds, dt=0.02):

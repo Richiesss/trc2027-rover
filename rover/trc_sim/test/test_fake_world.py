@@ -3,7 +3,7 @@ import math
 import numpy as np
 import pytest
 
-from trc_localization import fake_world as fw
+from trc_sim import fake_world as fw
 
 
 def test_world_to_sensor_point_ahead():
@@ -52,7 +52,7 @@ def test_ground_is_fixed_in_world_not_to_sensor():
 
 
 def test_parse_events_and_jump():
-    from trc_localization.fake_sensors_node import parse_events, parse_jump
+    from trc_sim.fake_sensors_node import parse_events, parse_jump
     assert parse_events('10:30:float; 50:5:outage') == [(10.0, 30.0, 'float'), (50.0, 5.0, 'outage')]
     assert parse_events('20:3', default_kind='drop') == [(20.0, 3.0, 'drop')]
     assert parse_events('') == []
@@ -64,7 +64,7 @@ def test_parse_events_and_jump():
 
 def test_layouts():
     import numpy as np
-    from trc_localization import fake_world
+    from trc_sim import fake_world
     for name in fake_world.LAYOUTS:
         pts = fake_world.make_layout(name)
         assert pts.shape[1] == 3
@@ -74,7 +74,7 @@ def test_layouts():
         near = p[np.abs(p[:, 0] - 7.0) < 0.3]
         assert abs(np.abs(near[:, 1]).min() - half) < 0.05
     # 岩だらけ：岩どうしのすき間はローバーが通れる幅（1.4 m）以上
-    from trc_localization import fake_world as fw
+    from trc_sim import fake_world as fw
     rng = np.random.default_rng(0)
     p = fw.make_layout('clutter')
     assert len(p) > 1000

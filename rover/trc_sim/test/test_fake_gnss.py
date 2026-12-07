@@ -1,6 +1,6 @@
 import numpy as np
 
-from trc_localization import fake_gnss as fg
+from trc_sim import fake_gnss as fg
 
 
 def test_fixed_noise_matches_real_receiver():

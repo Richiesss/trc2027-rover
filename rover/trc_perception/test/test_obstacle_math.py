@@ -2,7 +2,7 @@ import math
 
 import numpy as np
 
-from trc_localization import fake_world
+from trc_sim import fake_world  # 試験の道具（シミュレーター）はテストからだけ使ってよい
 from trc_perception import obstacle_math as om
 
 

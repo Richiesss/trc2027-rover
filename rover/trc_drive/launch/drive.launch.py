@@ -1,6 +1,6 @@
 """Jetson 側の駆動（base_driver_node）を起動する。
 
-  ros2 launch trc_bringup drive.launch.py
+  ros2 launch trc_drive drive.launch.py
 
 /cmd_vel → 左右の車輪の目標（/wheel/command）→ マイコン（実機：マイコンとの通信ノード、シミュレーター：fake_sensors_node）
 /wheel/state（各輪のエンコーダ）→ 車輪オドメトリ（/wheel/odometry）。寸法は trc_drive/config/drive.yaml。

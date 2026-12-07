@@ -14,14 +14,16 @@
 
 | パッケージ | 中身 |
 | --- | --- |
-| trc_localization | 位置推定：EKF 2 段（odom・map）＋ navsat、KISS-ICP、`odom_to_twist`（LiDAR の跳び・IMU との食い違いを捨てる、空転率）、`imu_level_node`（坂の上でのジャイロの傾き打ち消し）、`heading_init`。シミュレーター `fake_sensors_node`（`fake_world/terrain/course/gnss/rovers/vehicle.py`） |
+| trc_localization | 位置推定：EKF 2 段（odom・map）＋ navsat、KISS-ICP、`odom_to_twist`（LiDAR の跳び・IMU との食い違いを捨てる、空転率）、`imu_level_node`（坂の上でのジャイロの傾き打ち消し）、`heading_init`、`gnss_adapter`、`localization_pose_node` |
+| trc_sim | シミュレーター `fake_sensors_node`（`fake_world/terrain/course/gnss/rovers/vehicle/camera.py`）、表示・試験用（`path_publisher`・`position_error`・`scripted_driver`） |
 | trc_perception | 障害物検出（`obstacle_detector`、動く物の追跡 `tracker.py`）、安全停止、ArUco（`aruco_math.py`、実機用 `aruco_detector_node`） |
 | trc_navigation | `local_planner`（DWA＋グリッド A*＋高さの地図 20 m）、`mission_node`（緯度経度 → ウェイポイント、順番の自動決定、マーカーをカメラで探す）、`marker_map.py` |
 | trc_drive | 走行モード管理 `drive_mode_node`（`/joy`・`/drive/mode_request` → `/drive/mode`）、駆動指令の選択 `cmd_selector_node`（`/cmd_vel_auto`・`/cmd_vel_teleop` → `/cmd_vel`、送り手はここだけ）、駆動 `base_driver_node`：/cmd_vel → `/wheel/command`（左右 rad/s、0.5 s で 0）、`/wheel/state` → `/wheel/odometry`。寸法は `config/drive.yaml`、ゲームパッドは `config/teleop.yaml` |
 | trc_msgs | 独自メッセージ `DriveMode`（AUTO/TELEOP/STOP）・`RoverState`（`/telemetry/state`） |
-| trc_gnss / trc_logging / trc_description / trc_bringup | 受信機の設定スクリプト、記録・車体状態の集約 `telemetry_node`、URDF、起動ファイル（`sim_test`・`command`・`drive`） |
+| trc_gnss / trc_logging / trc_description / trc_bringup | 受信機の設定スクリプト、記録・車体状態の集約 `telemetry_node`、URDF、組み合わせの起動ファイル（`sim_test`・`navigation`・`localization`・`sensors`）。各機能の launch は各パッケージの `launch/`（`trc_drive` の `command`・`drive`、`trc_perception` の `perception` など） |
 
 詳しい説明は `docs/setup-native.md`（トピックの表・シナリオの一覧・各機能の説明）。I/F（トピック名・型）は `docs/interface.md`。
+**機能（パッケージ）どうしはトピックだけでつなぐ**：ほかの機能のファイルを import しない（`trc_msgs` だけ可、テストは `trc_sim` も可）、機能の launch は自分のノードだけ、共有トピックは I/F 表に書く。`trc_bringup/test/test_module_boundaries.py` が確かめる。
 トピック名・型はハード担当の設計資料（`docs/TRC2027_Doc/` に clone、別リポジトリ）に合わせる：`/cmd_vel` は TwistStamped、速度指令は `/cmd_vel_nav` → 安全停止 → `/cmd_vel_auto` → 駆動指令の選択 → `/cmd_vel`、GNSS は `/gnss/best`＋`/diagnostics`、カメラは `/camera/image_raw`。
 
 ## よく使うコマンド

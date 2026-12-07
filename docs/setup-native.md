@@ -7,13 +7,20 @@ Ubuntu 24.04 の PC でも同じ手順で使えます。
 
 | パッケージ | 役割 |
 | --- | --- |
-| `trc_gnss` | 受信機の設定スクリプト（`sandbox/gnss/` の測位周期・CLAS の確認）と、前に使っていた簡易 GNSS ノード。GNSS のドライバは大塚さんの [gnss_fix](https://github.com/tikutikuwa/gnss_fix) に置き換えた |
-| `trc_localization` | robot_localization（2段の EKF + navsat_transform）の設定と、向きの初期化ノード `heading_init`、実機なしで試すための `fake_sensors_node` |
+| `trc_gnss` | 受信機の設定スクリプト（`sandbox/gnss/` の測位周期・CLAS の確認）と、前に使っていた簡易 GNSS ノード。GNSS のドライバはハード担当の [gnss_fix](https://github.com/tikutikuwa/gnss_fix) に置き換えた |
+| `trc_localization` | 位置推定：robot_localization（2段の EKF + navsat_transform）の設定、向きの初期化 `heading_init`、GNSS の整形 `gnss_adapter` など |
+| `trc_sim` | 実機なしで試すためのシミュレーター `fake_sensors_node`（実機と同じトピックを出す）と、表示・試験用のノード |
 | `trc_description` | センサの取付位置（URDF / TF）。**値は仮なので、機体ができたら実測して書き換える** |
-| `trc_logging` | 大会提出用の制御履歴（時刻・位置・方位・制御指令）を CSV に記録する `control_history_node` |
-| `trc_perception` | LiDAR の点群から地面を除いて障害物を検出する `obstacle_detector_node`、前方が塞がったら前進を止める `safety_stop_node` |
+| `trc_logging` | 大会提出用の制御履歴（時刻・位置・方位・制御指令）を CSV に記録する `control_history_node`、地上局へ送る状態をまとめる `telemetry_node` |
+| `trc_perception` | LiDAR の点群から地面を除いて障害物を検出する `obstacle_detector_node`、前方が塞がったら前進を止める `safety_stop_node`、ArUco の検出 |
 | `trc_navigation` | 障害物をよけて目標へ向かう経路計画 `local_planner_node`（A* + DWA）、緯度・経度のチェックポイントを回る `mission_node` |
-| `trc_bringup` | 起動用の launch（センサ、位置推定、rosbag の記録） |
+| `trc_drive` | 走行モード管理・駆動指令の選択・手動操作、速度指令 → 左右の車輪 |
+| `trc_msgs` | 独自メッセージ（`DriveMode`・`RoverState`） |
+| `trc_bringup` | 各機能の launch を組み合わせる起動ファイル（シミュレーター `sim_test`、実機の `sensors`・`localization`・`navigation`、rosbag の記録） |
+
+機能（パッケージ）どうしはトピックだけでつなぎ、ほかの機能のファイルを import しません（決まりは `docs/interface.md` の 2 章。
+`python3 -m pytest -q rover` で自動的に確かめます）。各機能の launch はそのパッケージの `launch/` にあります
+（例 `ros2 launch trc_perception perception.launch.py`、`ros2 launch trc_drive command.launch.py`）。
 
 ```
 L2 ─► unilidar_sdk2 ─► /unilidar/cloud, /unilidar/imu
@@ -101,7 +108,7 @@ colcon test && colcon test-result --verbose
 ros2 launch trc_bringup localization.launch.py
 
 # ターミナル2（にせのローバーが北向きにスタートし、12秒まっすぐ進んでから曲がる）
-ros2 run trc_localization fake_sensors_node
+ros2 run trc_sim fake_sensors_node
 ```
 
 ターミナル1に次のように出れば、GNSS とオドメトリから向きが決まっています。
@@ -117,7 +124,7 @@ ros2 topic echo /gps/filtered --field latitude
 ros2 topic echo /fake/truth --field latitude
 ```
 
-スタートの向きを変えて試す：`ros2 run trc_localization fake_sensors_node --ros-args -p heading_deg:=200.0`
+スタートの向きを変えて試す：`ros2 run trc_sim fake_sensors_node --ros-args -p heading_deg:=200.0`
 
 ### ダミーの点群で、LiDAR オドメトリまで試す
 
@@ -657,7 +664,7 @@ ros2 topic echo /wheel/state                                     # 各輪のエ�
 ```
 
 ```bash
-ros2 launch trc_bringup command.launch.py                                   # 実機：STOP で始める
+ros2 launch trc_drive command.launch.py                                   # 実機：STOP で始める
 ros2 topic pub --once /drive/mode_request std_msgs/msg/String "{data: auto}"  # ほかのターミナルから切り替える
 ros2 topic echo /drive/mode
 ```

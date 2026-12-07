@@ -201,7 +201,7 @@ def make_layout(name: str, seed: int = 0) -> np.ndarray:
     if name == 'trc':
         return _trc_objects(rng)
     if name == 'random':                                # 乱数のコース（seed がコースの番号）
-        from trc_localization import fake_course
+        from trc_sim import fake_course
         return fake_course.random_course(seed)['objects']
     if name in ('gap', 'narrow'):
         half = 1.0 if name == 'gap' else 0.5
