@@ -9,7 +9,7 @@
   到着     : すべてのウェイポイントに着いたか、かかった秒数
   最接近   : 本当の通り道と障害物のいちばん近い距離（ローバーの半径 0.45 m より大きければぶつかっていない）
   位置誤差 : 推定位置と本当の位置の差（平均・最大）
-  向き誤差 : 推定の向き（/odometry/global）と本当の向きの差の最大
+  向き誤差 : 推定の向き（/localization/odometry/global）と本当の向きの差の最大
   安全停止 : 安全停止がかかった回数
   他ローバー: ほかのチームのローバー（動く障害物）との中心どうしの最短距離。1.0 m 未満なら接触で不合格
   転倒・転落: 砂地のシナリオで、車体が転倒したり、くぼみに落ちたりしたら不合格
@@ -138,7 +138,7 @@ HALF_LENGTH = 0.6                   # 機体の長さ 1.2 m（規定の上限）
 HALF_WIDTH = 0.4                    # 機体の幅 0.8 m の半分（この距離より近い低い物は、車体の下を通った）
 
 NODE_PATTERN = ('ekf_node|navsat_transform_node|kiss_icp_node|robot_state_publisher|foxglove_bridge|'
-                'trc_(localization|logging|gnss|perception|navigation|drive|sim)/lib|ros2 launch trc_bringup')
+                'trc_(localization|logging|telemetry|perception|navigation|drive|wheel|sim)/lib|ros2 launch trc_bringup')
 
 
 def stop_leftovers():
@@ -215,18 +215,18 @@ class Monitor:
         self.objects = None
         self.dead = None
         self.subs = [
-            node.create_subscription(Float64, '/fake/position_error', lambda m: self.pos_err.append(m.data), 50),
-            node.create_subscription(PathMsg, '/fake/truth_path', self.on_truth, 5),
-            node.create_subscription(Odometry, '/odometry/global', self.on_est, 50),
-            node.create_subscription(Bool, '/safety/active', self.on_safety, 20),
+            node.create_subscription(Float64, '/sim/position_error', lambda m: self.pos_err.append(m.data), 50),
+            node.create_subscription(PathMsg, '/sim/truth_path', self.on_truth, 5),
+            node.create_subscription(Odometry, '/localization/odometry/global', self.on_est, 50),
+            node.create_subscription(Bool, '/navigation/safety/active', self.on_safety, 20),
             node.create_subscription(Log, '/rosout', self.on_log, 100),
-            node.create_subscription(PointCloud2, '/fake/world', self.on_world,
+            node.create_subscription(PointCloud2, '/sim/world', self.on_world,
                                      QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)),
-            node.create_subscription(PointCloud2, '/fake/obstacles', self.on_objects,
+            node.create_subscription(PointCloud2, '/sim/obstacles', self.on_objects,
                                      QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)),
-            node.create_subscription(String, '/fake/event', self.on_event, 10),
-            node.create_subscription(Float64, '/fake/rover_distance', self.on_rover, 20),
-            node.create_subscription(Bool, '/estop/active', self.on_estop, 10),
+            node.create_subscription(String, '/sim/event', self.on_event, 10),
+            node.create_subscription(Float64, '/sim/rover_distance', self.on_rover, 20),
+            node.create_subscription(Bool, '/wheel/estop', self.on_estop, 10),
             node.create_subscription(JointState, '/wheel/command', self.on_wheel_cmd, 10),
         ]
         self.rover_min = float('inf')
@@ -349,7 +349,7 @@ class Monitor:
 
     def clearance(self, low: bool = False):
         """通り道と物体のいちばん近い距離。low=True なら、乗り越えられる低い物（PASSABLE_HEIGHT 未満）だけ。"""
-        # 物体だけの点（/fake/obstacles。z は地面からの高さ）があればそれを使う（砂丘の地面を障害物と数えないように）
+        # 物体だけの点（/sim/obstacles。z は地面からの高さ）があればそれを使う（砂丘の地面を障害物と数えないように）
         w = self.objects if self.objects is not None else self.world
         if w is not None and self.objects is not None and len(w):
             # 低い物は、障害物検出も地面として扱う（乗り越える）。ぶつかったかは、高い所の点だけで見る

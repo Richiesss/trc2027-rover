@@ -3,7 +3,7 @@
 # Claude が rover/<パッケージ>/ の .py を書き換えたら、そのパッケージの単体テストだけを回す。
 # 失敗したら終了コード 2 で結果を stderr に出す（Claude に伝わり、直すきっかけになる）。
 #
-# 手で試す：echo '{"tool_input":{"file_path":"'$PWD'/rover/trc_drive/trc_drive/drive_math.py"}}' | scripts/claude_hook_pytest.sh
+# 手で試す：echo '{"tool_input":{"file_path":"'$PWD'/rover/trc_wheel/trc_wheel/drive_math.py"}}' | scripts/claude_hook_pytest.sh
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 f="$(jq -r '.tool_input.file_path // .tool_response.filePath // empty')"
