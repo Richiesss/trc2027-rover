@@ -36,9 +36,9 @@ repositories:
     type: git
     url: https://github.com/Richiesss/trc_sim.git
     version: main
-  trc_mcu_bridge:
+  trc_wheel:
     type: git
-    url: https://github.com/Richiesss/trc_mcu_bridge.git
+    url: https://github.com/Richiesss/trc_wheel.git
     version: main
   trc_telemetry:
     type: git

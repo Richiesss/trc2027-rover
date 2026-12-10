@@ -18,7 +18,7 @@ GNSS のドライバはハード担当の [gnss_fix](https://github.com/tikutiku
 | `trc_perception` | 周辺認識：LiDAR の点群から地面を除いて障害物を検出する `obstacle_detector_node`、ArUco の検出 |
 | `trc_navigation` | 走行計画・追従：障害物をよけて目標へ向かう経路計画 `local_planner_node`（A* + DWA）、前方が塞がったら前進を止める `safety_stop_node`（`/cmd_vel_auto` を出す）、緯度・経度のチェックポイントを回る `mission_node` |
 | `trc_drive` | 走行モード管理・駆動指令の選択・手動操作（`/cmd_vel` の送り手） |
-| `trc_mcu_bridge` | MCU ブリッジの Jetson 側 `base_driver_node`：速度指令 → 左右の車輪、車輪のエンコーダ → `/wheel/odometry`（寸法は `config/drive.yaml`） |
+| `trc_wheel` | MCU ブリッジの Jetson 側 `base_driver_node`：速度指令 → 左右の車輪、車輪のエンコーダ → `/wheel/odometry`（寸法は `config/drive.yaml`） |
 | `trc_msgs` | 独自メッセージ（`DriveMode`・`RoverState`） |
 | `trc_bringup` | 各機能の launch を組み合わせる起動ファイル（シミュレーター `sim_test`、実機の `sensors`・`localization`・`navigation`、rosbag の記録） |
 
@@ -30,11 +30,11 @@ GNSS のドライバはハード担当の [gnss_fix](https://github.com/tikutiku
 L2 ─► unilidar_sdk2 ─► /unilidar/cloud, /unilidar/imu
                               │
                               ▼
-                    LiDARオドメトリ（KISS-ICP など）─► /lidar/odom ─┐
+                    LiDARオドメトリ（KISS-ICP など）─► /localization/lidar/odom ─┐
                                                                     ▼
-simpleRTK2B ─► gnss_fix ─► /gnss/best, /diagnostics ─► gnss_adapter ─► /gnss/checked ─► heading_init ─► navsat_transform ─► ekf_map ─► /odometry/global
+simpleRTK2B ─► gnss_fix ─► /gnss/best, /diagnostics ─► gnss_adapter ─► /localization/gnss/checked ─► heading_init ─► navsat_transform ─► ekf_map ─► /localization/odometry/global
                                                                     ▲                      （map 座標の位置）
-                                         /unilidar/imu ─► ekf_odom ─┘ ─► /odometry/local
+                                         /unilidar/imu ─► ekf_odom ─┘ ─► /localization/odometry/local
 （/unilidar/imu の代わりに外付けジャイロ /gyro/imu も使える：yaw_rate_source:=gyro）
 ```
 
@@ -143,11 +143,11 @@ ros2 run trc_sim fake_sensors_node
 [heading_init]: 向きが決まりました: 東から反時計回りに 90.x 度（オドメトリとのずれ 89.x 度）
 ```
 
-推定位置（`/gps/filtered`）と本当の位置（`/fake/truth`）を見比べられます。
+推定位置（`/localization/gps/filtered`）と本当の位置（`/sim/truth`）を見比べられます。
 
 ```bash
-ros2 topic echo /gps/filtered --field latitude
-ros2 topic echo /fake/truth --field latitude
+ros2 topic echo /localization/gps/filtered --field latitude
+ros2 topic echo /sim/truth --field latitude
 ```
 
 スタートの向きを変えて試す：`ros2 run trc_sim fake_sensors_node --ros-args -p heading_deg:=200.0`
@@ -167,8 +167,8 @@ ros2 launch trc_bringup sim_test.launch.py
 別のターミナルで、推定位置と本当の位置を見比べます（小数点以下 6 桁目まで揃えば数 cm の誤差）。
 
 ```bash
-ros2 topic echo /gps/filtered --field latitude
-ros2 topic echo /fake/truth --field latitude
+ros2 topic echo /localization/gps/filtered --field latitude
+ros2 topic echo /sim/truth --field latitude
 ```
 
 GNSS が途切れたときに、LiDAR オドメトリだけで位置を保てるかも試せます（25 秒後から 10 秒間 GNSS を止める）。
@@ -223,19 +223,19 @@ Mac のブラウザで [Foxglove](https://app.foxglove.dev)（無料アカウン
 | パネル | 設定 | 見えるもの |
 | --- | --- | --- |
 | 3D | Display frame を `map` | 下の全部 |
-| 3D | `/fake/world` | 仮想フィールド（支柱・岩・壁・地面）。灰色の点 |
+| 3D | `/sim/world` | 仮想フィールド（支柱・岩・壁・地面）。灰色の点 |
 | 3D | `/unilidar/cloud` | LiDAR が今見ている点群（ローバーと一緒に動く） |
-| 3D | `/fake/truth_path` | 本当の軌跡 |
-| 3D | `/localization/path` | 推定した軌跡（これが本当の軌跡に重なれば OK） |
-| 3D | `/gnss/path` | GNSS の測位点（GNSS を止めた区間は途切れる） |
+| 3D | `/sim/truth_path` | 本当の軌跡 |
+| 3D | `/sim/localization_path` | 推定した軌跡（これが本当の軌跡に重なれば OK） |
+| 3D | `/sim/gnss_path` | GNSS の測位点（GNSS を止めた区間は途切れる） |
 | 3D | TF | `map → odom → base_link → lidar_link` の座標軸 |
-| Plot | `/fake/position_error.data` | 推定位置の誤差 [m]。0.1 以下なら 10 cm 以内 |
+| Plot | `/sim/position_error.data` | 推定位置の誤差 [m]。0.1 以下なら 10 cm 以内 |
 
 確認ポイント：
 
-- `/unilidar/cloud` の点が `/fake/world` の支柱や岩にぴったり重なる → LiDAR オドメトリと向きの推定が合っている
-- `/localization/path` が `/fake/truth_path` に重なる → 位置推定が合っている
-- `gnss_outage_start:=25.0` で起動すると、`/gnss/path` が途切れても `/localization/path` が本当の軌跡に沿って伸び続ける
+- `/unilidar/cloud` の点が `/sim/world` の支柱や岩にぴったり重なる → LiDAR オドメトリと向きの推定が合っている
+- `/sim/localization_path` が `/sim/truth_path` に重なる → 位置推定が合っている
+- `gnss_outage_start:=25.0` で起動すると、`/sim/gnss_path` が途切れても `/sim/localization_path` が本当の軌跡に沿って伸び続ける
 
 画面が不要なときは `foxglove:=false` で bridge を起動しません。
 
@@ -246,9 +246,9 @@ Mac のブラウザで [Foxglove](https://app.foxglove.dev)（無料アカウン
 
 ```
 scripted_driver（決まった道筋：直進 12 秒 → 左に曲がり続ける）
-   │ /cmd_vel_nav
+   │ /navigation/cmd_vel_nav
    ▼
-safety_stop ◀── /obstacles/stop ── obstacle_detector ◀── /unilidar/cloud
+safety_stop ◀── /perception/obstacles/stop ── obstacle_detector ◀── /unilidar/cloud
    │ /cmd_vel_auto（前方に障害物があれば前進を 0 に。回転・後退は通す）
    ▼
 cmd_selector（駆動指令の選択。走行モードが AUTO なら通す）
@@ -273,19 +273,19 @@ fake_sensors（にせのローバー）
 
 | トピック | 中身 |
 | --- | --- |
-| `/obstacles/points` | 障害物とみなした点（Foxglove では赤など目立つ色に） |
-| `/obstacles/ground` | 地面とみなした点 |
-| `/obstacles/corridor` | 前方の帯（幅 1 m・長さ 5 m）。緑：空いている／赤：止まるべき |
-| `/obstacles/front_distance` | 帯に入った障害物までの距離 [m]（何もなければ 5.0） |
-| `/obstacles/stop` | 1.5 m より近いと true。一度止まったら 1.8 m より空くまで true（ばたつき防止） |
-| `/safety/active` | 安全停止が前進を止めているとき true |
+| `/perception/obstacles/points` | 障害物とみなした点（Foxglove では赤など目立つ色に） |
+| `/perception/obstacles/ground` | 地面とみなした点 |
+| `/perception/obstacles/corridor` | 前方の帯（幅 1 m・長さ 5 m）。緑：空いている／赤：止まるべき |
+| `/perception/obstacles/front_distance` | 帯に入った障害物までの距離 [m]（何もなければ 5.0） |
+| `/perception/obstacles/stop` | 1.5 m より近いと true。一度止まったら 1.8 m より空くまで true（ばたつき防止） |
+| `/navigation/safety/active` | 安全停止が前進を止めているとき true |
 
 地面の見分け方：水平面を 40 cm 四方のマスに分け、周りのマスの一番低い点から地面の高さを求めます（勾配 30 % までは坂として許す）。そこから 15 cm 以上高い点が障害物です。
 仮想フィールドでの結果：20 m 以内の障害物の点を 96 % 以上検出、地面を障害物と間違えたのは 0 %。処理は 1 回 数 ms。
 
 安全停止は、障害物の情報が 0.5 秒以上来ないときも前進を止めます（障害物検出が落ちたときに走り続けないように）。
 
-> 実機でも同じ流れです（経路計画 → `/cmd_vel_nav` → 安全停止 → `/cmd_vel_auto` → 駆動指令の選択 → `/cmd_vel`）。駆動指令の選択は `command.launch.py` で起動します（下の「駆動指令の選択と手動操作」）。
+> 実機でも同じ流れです（経路計画 → `/navigation/cmd_vel_nav` → 安全停止 → `/cmd_vel_auto` → 駆動指令の選択 → `/cmd_vel`）。駆動指令の選択は `command.launch.py` で起動します（下の「駆動指令の選択と手動操作」）。
 > 取付位置（URDF）が合っていないと地面が傾いて見えて誤検出が増えます。本番の砂山や段差でしきい値（`height_threshold`、`max_slope`）の調整も必要です。
 
 ### 障害物をよけて目標へ向かう
@@ -298,7 +298,7 @@ fake_sensors（にせのローバー）
 ./scripts/sim_view.sh driver:=script obstacle_ahead:=6.0      # これまでの決まった道筋（止まるだけ）
 ```
 
-ウェイポイントは map 座標です（原点はスタート地点、x はスタート時の前方、y は左）。Foxglove の 3D パネルの「Publish pose」で `/goal_pose` に送ると、その場で目標を変えられます。
+ウェイポイントは map 座標です（原点はスタート地点、x はスタート時の前方、y は左）。Foxglove の 3D パネルの「Publish pose」で `/navigation/goal_pose` に送ると、その場で目標を変えられます。
 
 2 段構えで動きます。
 
@@ -309,14 +309,14 @@ fake_sensors（にせのローバー）
 
 | トピック | 中身 |
 | --- | --- |
-| `/planner/global_path` | 地図の上で探した道筋（map） |
-| `/planner/map` | 障害物の地図（OccupancyGrid、map） |
-| `/planner/trajectory` | DWA が選んだ動きの予測（base_link） |
-| `/planner/waypoints` | 残りのウェイポイント |
+| `/navigation/planner/global_path` | 地図の上で探した道筋（map） |
+| `/navigation/planner/map` | 障害物の地図（OccupancyGrid、map） |
+| `/navigation/planner/trajectory` | DWA が選んだ動きの予測（base_link） |
+| `/navigation/planner/waypoints` | 残りのウェイポイント |
 
 trc-dev での結果（2026/11/26）：4 地点（約 60 m）を約 3 分で回り切り、安全停止は 1 回。
 
-> 注意：開発用サンドボックス（2 コア）では KISS-ICP の処理が 1〜2 秒遅れ、その場での回転が多いと `/odometry/global` の向きが大きくずれることがあった（GNSS を外すと起きない）。trc-dev では問題なく走れているが、実機の Jetson でも CPU に余裕があるか確認すること。
+> 注意：開発用サンドボックス（2 コア）では KISS-ICP の処理が 1〜2 秒遅れ、その場での回転が多いと `/localization/odometry/global` の向きが大きくずれることがあった（GNSS を外すと起きない）。trc-dev では問題なく走れているが、実機の Jetson でも CPU に余裕があるか確認すること。
 
 ### 自律ミッション：緯度・経度のチェックポイントを回る
 
@@ -328,7 +328,7 @@ trc-dev での結果（2026/11/26）：4 地点（約 60 m）を約 3 分で回�
 1. スタート直後はまっすぐ 4 m 進む（向きの初期化 `heading_init` が RTK で 3 m 走るのを待つ）
 2. 向きが決まったら、navsat_transform の `fromLL` サービスで緯度・経度を map 座標に直す（位置推定と同じ変換）
 3. チェックポイントは、線分の中点を垂直に横切る「手前の点」（線分の 2 m 手前）と「奥の点」（機体の半分 0.6 m + 1.0 m 先）にする
-4. 経路計画に渡し、進み具合を `/mission/status` に出す（制御履歴の `mission_status` 列にも残る）
+4. 経路計画に渡し、進み具合を `/navigation/mission/status` に出す（制御履歴の `mission_status` 列にも残る）
 
 ミッションファイルの例：`rover/trc_bringup/config/missions/example.yaml`
 
@@ -354,7 +354,7 @@ python3 scripts/make_sim_mission.py ~/trc2027/missions/sim          # 対応表�
 ros2 launch trc_bringup navigation.launch.py mission:=$HOME/trc2027/missions/day1.yaml
 ```
 
-Foxglove では `/mission/markers`（チェックポイントの線分・マーカー・ウェイポイント）と `/mission/status` を表示すると分かりやすい。
+Foxglove では `/navigation/mission/markers`（チェックポイントの線分・マーカー・ウェイポイント）と `/navigation/mission/status` を表示すると分かりやすい。
 
 > 注意
 > - 対応表の座標の測地系は資料に書かれていない。GNSS と同じ（WGS84 系）として扱っている。数十 cm 違うと跨ぎ切れないことがあるので、運営に確認すること
@@ -448,7 +448,7 @@ python3 scripts/make_sim_mission.py ~/trc2027/missions/trc_full --course trc_ful
 
 ローバーは走りながら、自分で地面の高さの地図を作り、それをもとに道筋と回る順番を決めます。
 
-- **高さの地図**（`trc_navigation/elevation_map.py`）：LiDAR の地形の点（地面＋急な斜面、`/terrain/points`）を
+- **高さの地図**（`trc_navigation/elevation_map.py`）：LiDAR の地形の点（地面＋急な斜面、`/perception/terrain/points`）を
   25 cm のマスごとに書きため、地面の高さを覚えます。高さの基準はスタート地点の地面（0 m）。
   ローバー自身の高さは、点群と地図を照らし合わせて求めます（GNSS の高さは使っていません）。
 - **通りやすさ**：勾配が 0.30（約 17°、`max_grade`）を超えるマスは通れない、それより緩い坂は急なほど遠回りと数えます
@@ -458,7 +458,7 @@ python3 scripts/make_sim_mission.py ~/trc2027/missions/trc_full --course trc_ful
 - **回る順番**：ミッションファイルに `order: auto` と書くと、チェックポイントと地点を回る順番と、チェックポイントを
   どちら側から横切るかを全通り調べ、移動距離が最短になる回り方にします（ゴールは最後。9 個以上は近い順）。
 
-Foxglove では `/planner/elevation`（カラーモード「z」で地形の高さ）と `/planner/map`（80 = 急すぎて通れない、
+Foxglove では `/navigation/planner/elevation`（カラーモード「z」で地形の高さ）と `/navigation/planner/map`（80 = 急すぎて通れない、
 1〜25 = 坂の通りにくさ）で、ローバーが覚えた地形が見えます。
 
 注意：回る順番は、決める時点では直線距離で比べています（スタート直後はまだ地図がほとんどないため）。
@@ -516,7 +516,7 @@ python3 scripts/make_sim_mission.py ~/trc2027/missions/r5 --course random:5     
 
 本番は、ほかのチームのローバーも同じフィールドを同時に走ります。シミュレーターでは `rovers:="ax,ay,bx,by,速さ,出発時刻; ..."`
 （map 座標。a と b の間を往復する 1.0 × 0.8 × 0.6 m の箱。出発時刻はこのローバーが動き出してからの秒数）で置けます。
-Foxglove の `/fake/robot` に青い箱で出ます。
+Foxglove の `/sim/robot` に青い箱で出ます。
 
 ```bash
 ./scripts/sim_view.sh layout:=open rovers:="9,-6,9,6,0.4,5" waypoints:=18,0          # 横切る
@@ -527,13 +527,13 @@ Foxglove の `/fake/robot` に青い箱で出ます。
 
 | すること | 中身 | どこで |
 | --- | --- | --- |
-| 動いている物を見分ける | 障害物の点を odom 座標でかたまりに分けて追いかけ、1.5 秒の位置の変化から速さを求める。0.15 m/s 以上で 0.25 m 以上動いたら「動いている」。止まって 2 秒たてば止まった物に戻す。12 m より遠い物・2 m より大きい物（壁・着陸機）・点の少ないもの（舞う砂）は対象外 | `obstacle_detector`（`tracker.py`。`/obstacles/moving`） |
-| 地図に跡を残さない | 動いている物の点を除いた `/obstacles/static` で地図を作る。そばにいる間は「穴」の見張りも数えない | `obstacle_detector`・`local_planner` |
+| 動いている物を見分ける | 障害物の点を odom 座標でかたまりに分けて追いかけ、1.5 秒の位置の変化から速さを求める。0.15 m/s 以上で 0.25 m 以上動いたら「動いている」。止まって 2 秒たてば止まった物に戻す。12 m より遠い物・2 m より大きい物（壁・着陸機）・点の少ないもの（舞う砂）は対象外 | `obstacle_detector`（`tracker.py`。`/perception/obstacles/moving`） |
+| 地図に跡を残さない | 動いている物の点を除いた `/perception/obstacles/static` で地図を作る。そばにいる間は「穴」の見張りも数えない | `obstacle_detector`・`local_planner` |
 | 先回りしてよける | DWA で、動く物の数秒先の位置（いまの位置＋速さ×時間）と 0.5 m より近づく候補を捨てる | `dwa.py`（`moving_margin`） |
 | 道を譲る | 動く物のせいで進めないときは、その場で回らずに止まって待つ。10 秒待っても空かなければ、止まった物として扱って回り込む | `local_planner`（`yield_timeout`） |
 | ぶつかられそうなら離れる | 止まっていても向かってくる物とぶつかりそうなら、離れる向きへ動く（後ろへ下がるのも含む） | `dwa.evade`・`local_planner` |
 
-安全停止（前方 1.5 m）は、動く物も含めたすべての点（`/obstacles/points`）で、これまでどおり働きます。
+安全停止（前方 1.5 m）は、動く物も含めたすべての点（`/perception/obstacles/points`）で、これまでどおり働きます。
 
 注意：シミュレーターのほかのローバーは、こちらをよけません（最悪の場合）。本当のローバーの見え方（大きさ・形・
 点の数）は機体ごとに違うので、しきい値は実機の LiDAR で人や台車を動かして確かめてから見直します。
@@ -559,13 +559,13 @@ Foxglove の `/fake/robot` に青い箱で出ます。
 | 困ること | 対策 | どこで |
 | --- | --- | --- |
 | 砂にはまって進まない | 前進の指令を出しているのに 3 秒でほとんど進まなければ、2.5 秒下がり、その場所を地図で「通らない」にして道を引き直す（6 回で次のウェイポイントへ） | `local_planner` |
-| 急な坂で転倒しそう | IMU の重力の向きで傾きを求め、18° を超えたら同じように下がって避ける | `obstacle_detector`（`/terrain/tilt`）・`local_planner` |
+| 急な坂で転倒しそう | IMU の重力の向きで傾きを求め、18° を超えたら同じように下がって避ける | `obstacle_detector`（`/perception/terrain/tilt`）・`local_planner` |
 | 傾くと地面が壁に見える | 点群を重力の向きで水平に直してから地面を判定する | `obstacle_detector` |
 | 舞い上がる砂で止まる | 3 回続けて同じ所（odom 座標）に見えた点だけを障害物にする | `obstacle_detector`（`persist_scans`） |
 | くぼみ・崖のふちの向こうが見えない | すぐ目の前（0.8〜1.6 m）なのに何度見ても地面が見えないマスを「穴」として通らない | `local_planner`（地図の 70） |
-| 何もない砂地で LiDAR オドメトリが効かない | 地面以外の点がほとんどないあいだは、速度指令 ×（1 − 覚えた空転の割合）を速さとして EKF に入れる | `obstacle_detector`（`/lidar/degenerate`）・`odom_to_twist` |
+| 何もない砂地で LiDAR オドメトリが効かない | 地面以外の点がほとんどないあいだは、速度指令 ×（1 − 覚えた空転の割合）を速さとして EKF に入れる | `obstacle_detector`（`/perception/lidar/degenerate`）・`odom_to_twist` |
 
-Foxglove では `/planner/map` に、障害物（100）・通らない所（90）・穴（70）が色分けされて見えます。
+Foxglove では `/navigation/planner/map` に、障害物（100）・通らない所（90）・穴（70）が色分けされて見えます。
 
 ```bash
 ./scripts/sim_view.sh layout:=open soft_sand:="7,0,1.5" slip:=0.15 waypoints:=14,0   # はまって抜け出す
@@ -607,7 +607,7 @@ route:
 
 1. 位置の分かっているステップを続けて 1 つの区間にして走る
 2. 探すステップに来たら、領域の中心から渦巻きに回る（6 m 間隔。フィールドの端 2 m より内側だけ）
-3. カメラの検出（`/aruco/detections`）を map 座標に直してため、同じ ID が 3 回以上・ばらつき 0.5 m 以下で見えたら「位置が分かった」
+3. カメラの検出（`/perception/aruco/detections`）を map 座標に直してため、同じ ID が 3 回以上・ばらつき 0.5 m 以下で見えたら「位置が分かった」
    （近く 4 m 以内で見たものを優先）。2 本とも分かったら、残りの地点は回らずにすぐ横切る
 4. 途中の区間で先に見つけていれば、探さずにそのまま向かう。全部回っても見つからなければ、あきらめて次へ
    （ゴールに領域があれば、その中心へ。10 m 以内なら得点）。1 つを探すのは最大 300 秒（`search_timeout`）
@@ -629,7 +629,7 @@ python3 scripts/make_sim_mission.py ~/trc2027/missions/r3s --course random:3 --s
 ros2 run trc_perception aruco_detector_node --ros-args -p marker_size:=0.15
 ```
 
-Foxglove では `/mission/markers` に、見つけたマーカー（緑の柱と ID）と探す地点が出ます。
+Foxglove では `/navigation/mission/markers` に、見つけたマーカー（緑の柱と ID）と探す地点が出ます。
 
 > 未確認・これから
 > - マーカーの大きさ（`marker_size`）と、カメラで何 m 先まで読めるか（シミュレーターは 10 m と仮定）。実物で測る
@@ -639,34 +639,34 @@ Foxglove では `/mission/markers` に、見つけたマーカー（緑の柱と
 
 #### 駆動系（Jetson ↔ マイコン）とシミュレーター
 
-ハード担当と決めた分担に合わせて、Jetson 側の駆動ノード（`trc_mcu_bridge/base_driver_node`）を作りました。
-ハード担当の設計資料の「MCU ブリッジ」の Jetson 側の半分にあたります（`/cmd_vel` を受けて `/wheel/odometry` を出す）。マイコンとの通信ノードも同じ `trc_mcu_bridge` に入れる予定です。
+ハード担当と決めた分担に合わせて、Jetson 側の駆動ノード（`trc_wheel/base_driver_node`）を作りました。
+ハード担当の設計資料の「MCU ブリッジ」の Jetson 側の半分にあたります（`/cmd_vel` を受けて `/wheel/odometry` を出す）。マイコンとの通信ノードも同じ `trc_wheel` に入れる予定です。
 シミュレーターは、マイコンの代わりをします（`drive:=wheels`、既定。これまでどおり /cmd_vel で直接動くのは `drive:=cmd_vel`）。
 
 ```
-[走行計画・追従] local_planner → /cmd_vel_nav → safety_stop → /cmd_vel_auto → cmd_selector → /cmd_vel → base_driver（MCU ブリッジ）→ /wheel/command → マイコン
+[走行計画・追従] local_planner → /navigation/cmd_vel_nav → safety_stop → /cmd_vel_auto → cmd_selector → /cmd_vel → base_driver（MCU ブリッジ）→ /wheel/command → マイコン
                                                                                ↑ /wheel/odometry ← /wheel/state ←（各輪のエンコーダ・電流）
-                                                                              ← /drive/battery（電源電圧）
-                                                                              ← /estop/active（緊急停止中か）
+                                                                              ← /wheel/battery（電源電圧）
+                                                                              ← /wheel/estop（緊急停止中か）
 ```
 
 | トピック | 型 | 向き | 中身 |
 | --- | --- | --- | --- |
 | `/wheel/command` | sensor_msgs/JointState | Jetson → マイコン | name `[left, right]`、velocity [rad/s]。20 Hz で送り続ける |
 | `/wheel/state` | sensor_msgs/JointState | マイコン → Jetson | name `[front_left, rear_left, front_right, rear_right]`、position [rad]・velocity [rad/s]・effort [A] |
-| `/drive/battery` | sensor_msgs/BatteryState | マイコン → Jetson | voltage [V] |
-| `/estop/active` | std_msgs/Bool | マイコン → Jetson | 緊急停止中か（変わったときと 1 秒ごと） |
+| `/wheel/battery` | sensor_msgs/BatteryState | マイコン → Jetson | voltage [V] |
+| `/wheel/estop` | std_msgs/Bool | マイコン → Jetson | 緊急停止中か（変わったときと 1 秒ごと） |
 | `/wheel/odometry` | nav_msgs/Odometry | Jetson | 車輪の回転から求めた速さと、それを足し合わせた位置・姿勢（位置推定は速さだけ使う） |
-| `/wheel/slip` | std_msgs/Float64 | Jetson | 空転の割合（1 − LiDAR オドメトリの速さ / 車輪の速さ） |
+| `/localization/wheel/slip` | std_msgs/Float64 | Jetson | 空転の割合（1 − LiDAR オドメトリの速さ / 車輪の速さ） |
 
-- **左右の車輪の速さ**：`vl = v − w·B·k/2`、`vr = v + w·B·k/2`（B：左右の間隔、k：回りにくさ）。寸法は `trc_mcu_bridge/config/drive.yaml`（決まったら合わせる）。
+- **左右の車輪の速さ**：`vl = v − w·B·k/2`、`vr = v + w·B·k/2`（B：左右の間隔、k：回りにくさ）。寸法は `trc_wheel/config/drive.yaml`（決まったら合わせる）。
   k は実機で、その場で 1 回転する指令を出して実際に回った角度から求める
 - **止める仕組み**：駆動指令の選択は、選んだ指令が 0.5 秒来なければゼロ速度を出す。base_driver も /cmd_vel が 0.5 秒来なければ 0 を送る。マイコン（シミュレーターの代わり）は 0.3 秒指令が来なければ止める（Jetson が固まったとき）
-- **緊急停止**：マイコンが目標を 0 にし、`/estop/active` を返す。Jetson は動き続け、経路計画（`local_planner`）は止まって待ち、
+- **緊急停止**：マイコンが目標を 0 にし、`/wheel/estop` を返す。Jetson は動き続け、経路計画（`local_planner`）は止まって待ち、
   はまった判定・抜け道探しをしない。ミッション（`mission_node`）は探す時間を数えない（競技の残り時間は数える）
 - **車輪オドメトリ**：`odom_to_twist` が、LiDAR オドメトリが使えない間（何もない台地の上など）に出す速さを、
   これまでの「速度指令 ×（1 − 空転 36 %）」から「車輪の速さ ×（1 − 測った空転率）」に変えた。
-  LiDAR オドメトリが使える間は、車輪の速さとの比で空転率を覚える（`/wheel/slip`）。
+  LiDAR オドメトリが使える間は、車輪の速さとの比で空転率を覚える（`/localization/wheel/slip`）。
   車輪の速さは空転すると多めに出るので、EKF には直接は入れていない
 - **実機でやること**：マイコン（RoboClaw）との通信ノード（`/wheel/command` を受けて `/wheel/state` などを返す）。通信方式が決まってから
 
@@ -736,7 +736,7 @@ EKF は平面で考えていて、IMU のジャイロの z を、そのまま向
 坂の上で車体が傾いたままその場で回ると、ジャイロの z は cos(傾き) 倍しか出ないので、18° のスロープの上で 1 回転すると約 18° ずれます
 （乱数のコースで、台地のスロープの上で何度も回ったときに、向きの誤差が 20〜45° に跳ねていた原因）。
 
-`imu_level_node` が、加速度計で求めた真上の向きへの回転の速さを `/imu/level` に出し、EKF と `odom_to_twist` はこれを使います。
+`imu_level_node` が、加速度計で求めた真上の向きへの回転の速さを `/localization/imu/level` に出し、EKF と `odom_to_twist` はこれを使います。
 あわせて `odom_to_twist` は、IMU の回転の速さと合わない（0.12 rad/s 以上）・スキッドステアではありえない横向きの速さ（0.2 m/s 以上）の
 LiDAR オドメトリを、跳んだものとして捨てます（何もない台地の上での小さな合わせ間違いが、向きのずれになるのを防ぐ）。
 
@@ -771,11 +771,11 @@ gnss_fix は測位の状態でトピックを分けても出します（`/gnss` 
 | 精度（共分散）が不明・0 のときは、RTK Fix 5 cm / Float 50 cm / DGPS 1.5 m / 単独 3 m とみなす | 0 のまま EKF に入れると「完全に正確」と扱われる。向きの初期化が単独測位を RTK と取り違える |
 | 精度が 1 cm より小さければ 1 cm にする | 受信機が楽観的すぎるときの保険 |
 | `frame_id` を `gnss_link` にそろえる | URDF のアンテナの取付位置を使うため（gnss_fix の既定は `gps_link`） |
-| `/gnss/best` の status と診断の `fix_mode` から `/gnss/quality` を作る（4 RTK Fix / 5 Float / 2 DGPS / 1 単独 / 0 未測位）。RTK は Fix も Float も status が同じなので、`fix_mode`（`rtk_fixed`・`clas_fixed`）で分ける。診断が 3 秒来なければ控えめに Float | 経路計画（RTK Fix のときだけ速く走る）、制御履歴（CSV）の `gnss_quality` 列、地上局 |
+| `/gnss/best` の status と診断の `fix_mode` から `/localization/gnss/quality` を作る（4 RTK Fix / 5 Float / 2 DGPS / 1 単独 / 0 未測位）。RTK は Fix も Float も status が同じなので、`fix_mode`（`rtk_fixed`・`clas_fixed`）で分ける。診断が 3 秒来なければ控えめに Float | 経路計画（RTK Fix のときだけ速く走る）、制御履歴（CSV）の `gnss_quality` 列、地上局 |
 
 ```bash
 ros2 launch trc_bringup localization.launch.py   # 別のターミナルで
-ros2 topic echo /gnss/quality                     # 4 = RTK Fix、5 = RTK Float、1 = 単独測位
+ros2 topic echo /localization/gnss/quality                     # 4 = RTK Fix、5 = RTK Float、1 = 単独測位
 ```
 
 ### LiDAR（ドライバと LiDAR オドメトリ）
@@ -801,7 +801,7 @@ colcon build --symlink-install
 KISS-ICP は、位置推定に合う設定（`trc_localization/config/kiss_icp.yaml`）で起動します。
 
 ```bash
-ros2 launch trc_localization lidar_odometry.launch.py    # 出力は /kiss/odometry
+ros2 launch trc_localization lidar_odometry.launch.py    # 出力は /localization/kiss/odometry
 ```
 
 この launch ファイルで、次の設定を済ませています（KISS-ICP をそのまま起動すると合わないので注意）。
@@ -815,8 +815,8 @@ ros2 launch trc_localization lidar_odometry.launch.py    # 出力は /kiss/odome
 
 ```bash
 ros2 launch trc_localization lidar_odometry.launch.py                        # ターミナル1
-ros2 launch trc_bringup localization.launch.py lidar_odom_topic:=/kiss/odometry  # ターミナル2
-ros2 topic echo /odometry/global   # map 座標の位置と向き
+ros2 launch trc_bringup localization.launch.py lidar_odom_topic:=/localization/kiss/odometry  # ターミナル2
+ros2 topic echo /localization/odometry/global   # map 座標の位置と向き
 ```
 
 スタート直後に RTK Fix の状態で 3 m 以上走ると、向きが決まり、GNSS が地図に入り始めます。
@@ -834,7 +834,7 @@ ros2 launch trc_bringup localization.launch.py log_history:=true history_rate:=5
 | 列 | 内容 |
 | --- | --- |
 | `time` | 記録した時刻（タイムゾーン付き） |
-| `latitude` / `longitude` | 推定位置（`/gps/filtered`） |
+| `latitude` / `longitude` | 推定位置（`/localization/gps/filtered`） |
 | `map_x` / `map_y` | map 座標の位置 [m] |
 | `heading_deg` | 方位（北が 0 度、時計回り）。向きが決まる前は空欄 |
 | `speed_mps` | 速さ |

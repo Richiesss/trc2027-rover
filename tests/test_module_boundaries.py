@@ -6,6 +6,9 @@
   3. package.xml も同じ（trc_sim は test_depend だけ）
   4. 機能の launch は、自分のパッケージのノード・launch だけを起動する（組み合わせるのは trc_bringup）
   5. 2 つ以上の機能（シミュレーターも含む）が使うトピックは、I/F 表（docs/interface.md）に書いてある
+  6. 機能が出すトピックの名前の頭は、リポジトリ名（trc_ を除いたもの。例 trc_perception → /perception/…）。
+     例外はハード担当の設計資料（ros2-topics.md）で名前が決まっている /cmd_vel・/cmd_vel_auto・/cmd_vel_teleop と、
+     ドライバの代わりをするシミュレーター（trc_sim。自分の表示用は /sim/…）
 trc_bringup は組み合わせ役なので 1・3・4 の対象外。scripts/ も試験の道具なので対象外。
 機能ごとにリポジトリが分かれているので、全部をまたいで確かめるこの試験は trc2027-rover（まとめ役）に置く。
 """
@@ -32,7 +35,7 @@ TOPIC_RES = [
     re.compile(r"\(\s*'[a-z0-9_/]+'\s*,\s*'(/[a-z0-9_/]+)'\s*\)"),       # launch の remappings=[('名前', '/トピック')]
 ]
 # 表示・試験だけに使うもの（I/F 表に書かなくてよい）
-NOT_INTERFACE = ('/fake/', '/tf', '/parameter_events', '/rosout', '/clock')
+NOT_INTERFACE = ('/sim/', '/tf', '/parameter_events', '/rosout', '/clock')
 
 
 def sources(pkg, sub):
@@ -109,3 +112,27 @@ def test_all_repos_are_imported():
     have = {p.name for p in ROVER.iterdir() if p.is_dir() and p.name.startswith('trc_')}
     assert listed - have == set(), f'rover/ にない（vcs import rover < rover.repos）: {sorted(listed - have)}'
     assert have - listed == set(), f'rover.repos に書いていない: {sorted(have - listed)}'
+
+
+# 設計資料（ros2-topics.md）で名前が決まっていて、リポジトリ名と頭が合わないもの
+DESIGN_FIXED = {'/cmd_vel', '/cmd_vel_auto', '/cmd_vel_teleop'}
+PUB_RE = re.compile(r"create_publisher\(\s*\w+\s*,\s*'(/[a-z0-9_/]+)'")
+REMAP_RE = re.compile(r"\(\s*'([a-z0-9_/]+)'\s*,\s*'(/[a-z0-9_/]+)'\s*\)")
+
+
+@pytest.mark.parametrize('pkg', [p for p in FEATURES if p not in TEST_TOOLS | SHARED])
+def test_published_topics_start_with_repo_name(pkg):
+    """コードで出すトピック（絶対名）と、自分の launch で出し先を決めているトピックの頭がリポジトリ名"""
+    prefix = '/' + pkg.removeprefix('trc_') + '/'
+    published = set()
+    out_names = set()
+    for f in code_files(pkg):
+        text = f.read_text(encoding='utf-8')
+        published |= set(PUB_RE.findall(text))
+        out_names |= set(re.findall(r"create_publisher\(\s*\w+\s*,\s*'([a-z][a-z0-9_/]*)'", text))
+    for f in sources(pkg, 'launch'):
+        for src, dst in REMAP_RE.findall(f.read_text(encoding='utf-8')):
+            if src in out_names:                      # 相対名で出すトピックの出し先
+                published.add(dst)
+    bad = sorted(t for t in published if not t.startswith(prefix) and t not in DESIGN_FIXED)
+    assert not bad, f'{pkg} が出すトピックの頭が {prefix} でない（設計資料で決まった名前以外）: {bad}'

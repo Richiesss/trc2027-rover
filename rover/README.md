@@ -15,7 +15,7 @@ vcs status rover                 # どのリポジトリに変更があるか
 | `trc_perception` | [Richiesss/trc_perception](https://github.com/Richiesss/trc_perception) | 周辺認識：障害物検出・ArUco マーカー検出 |
 | `trc_navigation` | [Richiesss/trc_navigation](https://github.com/Richiesss/trc_navigation) | 走行計画・追従：経路計画（DWA＋A*）・安全停止・ミッション（`/cmd_vel_auto` を出す） |
 | `trc_drive` | [Richiesss/trc_drive](https://github.com/Richiesss/trc_drive) | 走行モード管理・テレオペ・駆動指令の選択（`/cmd_vel`） |
-| `trc_mcu_bridge` | [Richiesss/trc_mcu_bridge](https://github.com/Richiesss/trc_mcu_bridge) | MCU ブリッジの Jetson 側：`/cmd_vel` ⇄ 左右の車輪、`/wheel/odometry` |
+| `trc_wheel` | [Richiesss/trc_wheel](https://github.com/Richiesss/trc_wheel) | MCU ブリッジの Jetson 側：`/cmd_vel` ⇄ 左右の車輪、`/wheel/odometry` |
 | `trc_logging` | [Richiesss/trc_logging](https://github.com/Richiesss/trc_logging) | 制御履歴の記録 |
 | `trc_telemetry` | [Richiesss/trc_telemetry](https://github.com/Richiesss/trc_telemetry) | 車体状態の集約（`/telemetry/state`） |
 | `trc_sim` | [Richiesss/trc_sim](https://github.com/Richiesss/trc_sim) | シミュレーター（実機と同じトピック） |

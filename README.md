@@ -51,7 +51,7 @@ source install/setup.bash
 | `trc_perception` | 周辺認識：LiDAR の点群から地面を除いて障害物を検出、ArUco マーカーの検出 |
 | `trc_navigation` | 走行計画・追従：障害物をよけて目標へ向かう経路計画（地図 + A* + DWA）と、前方が塞がったら前進を止める安全停止 |
 | `trc_drive` | 走行モード管理・テレオペ・駆動指令の選択（`/cmd_vel`） |
-| `trc_mcu_bridge` | MCU ブリッジの Jetson 側（`/cmd_vel` → 左右の車輪、`/wheel/odometry`） |
+| `trc_wheel` | MCU ブリッジの Jetson 側（`/cmd_vel` → 左右の車輪、`/wheel/odometry`） |
 | `trc_description` | センサの取付位置（TF） |
 | `trc_bringup` | 起動用の launch と、rosbag の記録 |
 
