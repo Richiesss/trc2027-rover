@@ -113,6 +113,9 @@ git push -u origin feature/xxx && gh pr create      # その機能のリポジ�
 - 1 つの機能を直すときは、その機能のリポジトリだけを触る。トピック名・型を変えるときだけ、trc2027-rover の `docs/interface.md` と使う側のリポジトリにも PR を出す
 - 各リポジトリの PR では、GitHub Actions が「ほかの機能は main、自分だけ PR の版」でビルド・全試験をする（`.github/workflows/test.yml`）
 - 機能を足すときは、GitHub にリポジトリを作って `rover.repos` に 1 項目足す
+- **分ける前（2026-12-10 より前）に clone した人**：先に `git pull`、そのあと `vcs import rover < rover.repos`。
+  逆の順番（または古い版を取り出したあと pull）だと、git が「もう管理しないファイル」として `rover/trc_*` の中身を消す。
+  消えたら各リポジトリの履歴から戻せる：`vcs custom rover --git --args restore .`
 
 テスト（NMEA の解析と向きの計算）：
 
