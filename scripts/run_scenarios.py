@@ -138,7 +138,7 @@ HALF_LENGTH = 0.6                   # 機体の長さ 1.2 m（規定の上限）
 HALF_WIDTH = 0.4                    # 機体の幅 0.8 m の半分（この距離より近い低い物は、車体の下を通った）
 
 NODE_PATTERN = ('ekf_node|navsat_transform_node|kiss_icp_node|robot_state_publisher|foxglove_bridge|'
-                'trc_(localization|logging|gnss|perception|navigation|drive|sim)/lib|ros2 launch trc_bringup')
+                'trc_(localization|logging|telemetry|perception|navigation|drive|mcu_bridge|sim)/lib|ros2 launch trc_bringup')
 
 
 def stop_leftovers():

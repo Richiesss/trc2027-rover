@@ -45,19 +45,19 @@
 | 外付けジャイロのドライバ | ハード | 未定 | — | `/gyro/imu` |
 | カメラドライバ | ハード | 未定 | — | `/camera/image_raw`、`/camera/camera_info` |
 | ゲームパッド | ハード | joy（`joy_node`） | — | `/joy` |
-| MCU ブリッジ（マイコン通信） | ハード（Jetson 側の速度 ↔ 車輪の変換はソフトの `base_driver`） | 未作成 ＋ trc_drive | `/wheel/command`、`/telemetry/state`（LoRa 用の項目） | `/wheel/state`、`/drive/battery`、`/estop/active`、LoRa の受信データ（未定） |
+| MCU ブリッジ（マイコン通信） | ハード（Jetson 側の速度 ↔ 車輪の変換はソフトの `base_driver`） | trc_mcu_bridge（マイコンとの通信ノードは未作成） | `/wheel/command`、`/telemetry/state`（LoRa 用の項目） | `/wheel/state`、`/drive/battery`、`/estop/active`、LoRa の受信データ（未定） |
 | Wi-Fi 送信 | 相談 | 未作成 | `/telemetry/state` など | — |
 | 位置推定 | ソフト | trc_localization | センサー、`/wheel/odometry`、`/cmd_vel`、`/lidar/degenerate` | `/odometry/local`、`/odometry/global`、`/localization/pose`、`/gps/filtered`、`/heading/imu`、`/gnss/quality`、TF（`map`→`odom`→`base_link`） |
 | 障害物検出 | ソフト | trc_perception | `/unilidar/cloud`、`/unilidar/imu`、TF | `/obstacles/*`、`/terrain/*`、`/lidar/degenerate` |
 | マーカー検出 | ソフト | trc_perception | カメラ、TF | `/aruco/detections` |
 | ミッション | ソフト | trc_navigation（`mission_node`） | 位置、`/aruco/detections`、`/mission/command` | `/planner/set_waypoints`、`/planner/keep_in`、`/mission/status` |
-| 経路計画 | ソフト | trc_navigation（`local_planner`） | 位置、障害物、ウェイポイント | `/cmd_vel_nav` |
-| 安全停止 | ソフト | trc_perception（`safety_stop`） | `/cmd_vel_nav`、`/obstacles/stop` | `/cmd_vel_auto` |
+| 走行計画・追従：経路計画 | ソフト | trc_navigation（`local_planner`） | 位置、障害物、ウェイポイント | `/cmd_vel_nav`（この機能の中だけ） |
+| 走行計画・追従：安全停止 | ソフト | trc_navigation（`safety_stop`） | `/cmd_vel_nav`、`/obstacles/stop` | `/cmd_vel_auto`（設計資料のとおり、走行計画・追従が出す） |
 | テレオペ指令生成 | ソフト | teleop_twist_joy | `/joy` | `/cmd_vel_teleop` |
 | 走行モード管理 | ソフト | trc_drive（`drive_mode_node`） | `/joy`、`/drive/mode_request` | `/drive/mode` |
 | 駆動指令の選択 | ソフト | trc_drive（`cmd_selector_node`） | `/drive/mode`、`/cmd_vel_auto`、`/cmd_vel_teleop` | `/cmd_vel`（**送り手はここだけ**） |
-| 駆動（MCU ブリッジの Jetson 側） | ソフト | trc_drive（`base_driver_node`） | `/cmd_vel`、`/wheel/state` | `/wheel/command`、`/wheel/odometry` |
-| 車体状態の集約 | ソフト | trc_logging（`telemetry_node`） | 位置、走行モード、GNSS の診断、ミッション、電源、緊急停止 | `/telemetry/state` |
+| MCU ブリッジの Jetson 側 | ソフト | trc_mcu_bridge（`base_driver_node`） | `/cmd_vel`、`/wheel/state` | `/wheel/command`、`/wheel/odometry` |
+| 車体状態の集約 | ソフト | trc_telemetry（`telemetry_node`） | 位置、走行モード、GNSS の診断、ミッション、電源、緊急停止 | `/telemetry/state` |
 | 記録 | ソフト | trc_logging | 位置・向き・指令・測位の状態・走行モード | CSV（制御履歴） |
 | 取付位置 | 両方 | trc_description | — | TF（`base_link`→各センサー） |
 | 独自メッセージ | ソフト | trc_msgs | — | `DriveMode`、`RoverState` |
@@ -75,14 +75,14 @@ LiDAR L2 ──USB──▶ unilidar_sdk2 ─ /unilidar/cloud, /unilidar/imu ─
 GNSS ─────USB──▶ gnss_fix ─────── /gnss/best, /diagnostics ───────┼▶ 位置推定・障害物検出・ │
 ジャイロ ─USB──▶ ドライバ ─────── /gyro/imu ──────────────────────┤  ミッション・経路計画   │
 カメラ ───USB──▶ カメラドライバ ─ /camera/* ─▶ マーカー検出 ───────┘        │ /cmd_vel_nav   │
-                                                                    安全停止 ▼              │
+                                                     走行計画の中の安全停止 ▼              │
 ゲームパッド ─USB─▶ joy_node ─ /joy ─▶ teleop_twist_joy ─ /cmd_vel_teleop ─┐  │ /cmd_vel_auto │
                                 └──▶ 走行モード管理 ─ /drive/mode ───────┼──┴▶ 駆動指令の選択│
                                                                         │       │ /cmd_vel   │
                  車体状態の集約 ─ /telemetry/state ─┐                    ▼       ▼            │
-                                                    │           base_driver（MCU ブリッジの Jetson 側）
+                                                    │           MCU ブリッジ（trc_mcu_bridge の base_driver）
                                                     │              │ /wheel/command ▲ /wheel/state, /drive/battery, /estop/active
-                                                    └────────▶ MCU ブリッジ（マイコン通信、未作成）  Wi-Fi 送信（未作成）
+                                                    └────────▶ MCU ブリッジのマイコン通信（未作成）  Wi-Fi 送信（未作成）
                     └──────────────────────────────────┬─────────────────────────────┬─────┘
                                                        │ ▲ USB など ❓                  │
                  STM32F411（マイコン・LoRa 一体基板）：各輪の速度制御・通信が切れたら停止・緊急停止
@@ -122,8 +122,8 @@ gnss_fix の出力のうち、`/gnss/best` と `/diagnostics` だけを読む（
 ## 5. マイコン ⇄ Jetson（ROS のトピック）
 
 ハード担当の設計資料の「MCU ブリッジ」は、`/cmd_vel` を受け取り、車輪オドメトリを出す。
-ソフト側ではこれを 2 つに分ける：速度 ↔ 車輪の変換（`base_driver`、寸法は `drive.yaml`）と、マイコンとの通信（未作成）。
-2 つの間を次のトピックでつなぐ。
+ソフト側ではこれを `trc_mcu_bridge` の 2 つのノードに分ける：速度 ↔ 車輪の変換（`base_driver`、寸法は `trc_mcu_bridge/config/drive.yaml`）と、マイコンとの通信（未作成）。
+2 つの間を次のトピックでつなぐ（MCU ブリッジの中のトピック。マイコンとの通信ノードをハード担当が作るときの約束）。
 
 | トピック | 型 | 向き | 周期 | 中身・約束 | 状態 |
 | --- | --- | --- | --- | --- | --- |
@@ -168,19 +168,19 @@ gnss_fix の出力のうち、`/gnss/best` と `/diagnostics` だけを読む（
 | `/gnss/quality` | std_msgs/UInt8 | — | `/gnss/best` と同じ | 位置推定（`gnss_adapter`） | 経路計画、記録、車体状態の集約 | GGA の Fix quality と同じ番号：0 未測位／1 単独／2 DGPS・SBAS／4 RTK Fix／5 RTK Float（CLAS で Fix のときも 4） | ✅ |
 | `/heading/imu` | sensor_msgs/Imu | `base_link` | 10 Hz | 位置推定 | ミッション、記録 | 向き（`orientation`、ENU で東が 0）。向きが決まるまでは出さない | ✅ |
 | TF `map`→`odom`→`base_link` | tf2 | — | 30 Hz | 位置推定 | 全部 | 上の 2 つと同じ | ✅ |
-| `/wheel/odometry` | nav_msgs/Odometry | `odom` → `base_link` | 20 Hz | 駆動（`base_driver`） | 位置推定 | 車輪の回転から求めた速さ（twist だけ） | ✅ |
+| `/wheel/odometry` | nav_msgs/Odometry | `odom` → `base_link` | 20 Hz | MCU ブリッジ（`base_driver`） | 位置推定 | 車輪の回転から求めた速さと、それを足し合わせた位置・姿勢（設計資料のとおり）。位置推定は速さだけ使う | ✅ |
 | `/wheel/slip` | std_msgs/Float64 | — | — | 位置推定 | 記録 | 空転率（0 = 空転なし） | ✅ |
 | `/obstacles/static`・`/obstacles/moving` | sensor_msgs/PointCloud2 | `base_link` | 10 Hz | 障害物検出 | 経路計画 | 止まっている物・動いている物の点 | ✅ |
 | `/obstacles/ground`・`/terrain/points` | sensor_msgs/PointCloud2 | `base_link` | 10 Hz | 障害物検出 | 経路計画 | 地面の点・高さの地図の元 | ✅ |
 | `/terrain/tilt` | geometry_msgs/Vector3Stamped | `base_link` | 10 Hz | 障害物検出 | 経路計画 | 車体の傾き [rad] | ✅ |
-| `/obstacles/stop` | std_msgs/Bool | — | 10 Hz | 障害物検出 | 安全停止、経路計画 | 前 1.5 m に障害物があって止めるべきか | ✅ |
+| `/obstacles/stop` | std_msgs/Bool | — | 10 Hz | 障害物検出 | 走行計画・追従（安全停止・経路計画） | 前 1.5 m に障害物があって止めるべきか | ✅ |
 | `/lidar/degenerate` | std_msgs/Bool | — | 10 Hz | 障害物検出 | 位置推定 | 何もない場所で LiDAR オドメトリが当てにならないか | ✅ |
 | `/aruco/detections` | sensor_msgs/PointCloud2 | `base_link` | 5 Hz | マーカー検出 | ミッション | 見つけたマーカー（x, y, z, id） | ✅ |
 | `/planner/set_waypoints` | nav_msgs/Path | `map` | 変わったとき（latched） | ミッション | 経路計画 | 向かうウェイポイントの列 | ✅ |
 | `/planner/keep_in` | geometry_msgs/PolygonStamped | `map` | 変わったとき（latched） | ミッション | 経路計画 | 出てはいけない範囲（走行可能領域） | ✅ |
 | `/planner/waypoints` | nav_msgs/Path | `map` | 変わったとき | 経路計画 | ミッション | まだ着いていないウェイポイント | ✅ |
-| `/cmd_vel_nav` | geometry_msgs/TwistStamped | `base_link` | 10 Hz | 経路計画 | 安全停止 | 速度指令（安全停止の前） | ✅ |
-| `/cmd_vel_auto` | geometry_msgs/TwistStamped | `base_link` | 10 Hz | 安全停止 | 駆動指令の選択 | 安全停止を通った自律走行の速度指令 | ✅ |
+| `/cmd_vel_nav` | geometry_msgs/TwistStamped | `base_link` | 10 Hz | 経路計画 | 安全停止 | 速度指令（安全停止の前）。走行計画・追従の中だけのトピック（シミュレーターの決まった道筋の運転手も出す） | ✅ |
+| `/cmd_vel_auto` | geometry_msgs/TwistStamped | `base_link` | 10 Hz | 走行計画・追従（安全停止） | 駆動指令の選択 | 安全停止を通った自律走行の速度指令 | ✅ |
 | `/cmd_vel_teleop` | geometry_msgs/TwistStamped | `base_link` | `/joy` と同じ | テレオペ指令生成 | 駆動指令の選択 | ゲームパッドの速度指令（イネーブルボタンを押している間だけ） | ✅ |
 | `/drive/mode` | trc_msgs/DriveMode | — | 変わったときすぐ ＋ 1 Hz（latched） | 走行モード管理 | 駆動指令の選択、車体状態の集約、記録 | `STOP`=0／`AUTO`=1／`TELEOP`=2 と切り替えた理由。TELEOP 中に `/joy` が 0.5 秒途絶えたら STOP | ✅ |
 | `/drive/mode_request` | std_msgs/String | — | 必要なとき | 地上局のコマンド（予定）・試験 | 走行モード管理 | `auto`／`teleop`／`stop` | ✅ |
@@ -204,7 +204,7 @@ gnss_fix の出力のうち、`/gnss/best` と `/diagnostics` だけを読む（
 | `gyro_link` | `base_link` | 0.0, 0.0, 0.20 / 傾きなし | 外付けジャイロの向き（z 軸を車体の上向きに）。位置は効かない | ❓ |
 | `camera_link`／`camera_optical` | `base_link` | （URDF に未追加） | カメラの位置・向き（下向きの角度） | ❓ |
 
-車体の寸法（`rover/trc_drive/config/drive.yaml`）：
+車体の寸法（`rover/trc_mcu_bridge/config/drive.yaml`）：
 
 | 項目 | いまの値 | 状態 |
 | --- | --- | --- |
@@ -275,7 +275,7 @@ MCU ブリッジがその中から LoRa 用の項目を STM32 に渡し、STM32 
 | # | 項目 | 設計資料の案 | 対応 | 残っていること |
 | --- | --- | --- | --- | --- |
 | 1 | 速度指令 → 車輪の速さの変換 | MCU ブリッジが `/cmd_vel` を受け取る | MCU ブリッジを 2 つに分けた：Jetson 側の `base_driver`（`/cmd_vel` → `/wheel/command`、寸法は `drive.yaml`）と、マイコンとの通信（未作成）。外から見ると設計資料のとおり | マイコンとの通信方式（6 章） |
-| 2 | 車輪オドメトリ | `/wheel/odometry`（nav_msgs/Odometry） | `base_driver` が `/wheel/odometry` を出す（`/wheel/odom` から改名）。マイコンからは `/wheel/state` | — |
+| 2 | 車輪オドメトリ | `/wheel/odometry`（nav_msgs/Odometry、位置・姿勢・速度） | MCU ブリッジ（`trc_mcu_bridge` の `base_driver`）が出す。位置・姿勢も埋めた。マイコンからは `/wheel/state` | — |
 | 3 | `/cmd_vel` の型 | `geometry_msgs/TwistStamped` | `/cmd_vel`・`/cmd_vel_nav`・`/cmd_vel_auto`・`/cmd_vel_teleop` をすべて TwistStamped にした | — |
 | 4 | テレオペと走行モード | `/joy` → `/cmd_vel_teleop`、`/drive/mode`、`/cmd_vel_auto` → 駆動指令の選択 → `/cmd_vel` | そのとおり作った（teleop_twist_joy、`drive_mode_node`、`cmd_selector_node`、`trc_msgs/DriveMode`）。`/control_mode` はやめて `/drive/mode` に一本化 | ゲームパッドの機種・ボタンの番号、実機での途絶の判定 |
 | 5 | GNSS | `/gnss/best`、`/diagnostics`、`/gnss/velocity` | `/gnss/best` と `/diagnostics`（`fix_mode`）だけを読むようにした。`/gnss/quality` はソフト側（`gnss_adapter`）で作る | `/gnss/velocity` を使うか |
@@ -285,7 +285,20 @@ MCU ブリッジがその中から LoRa 用の項目を STM32 に渡し、STM32 
 | 9 | 車輪の速さの単位・周期・途絶時の扱い | 未定 | 5 章の案のまま | 決めてほしい |
 | 10 | バッテリー・緊急停止・異常 | 項目なし | 5 章の案のまま。`/telemetry/state` にも入れた | マイコンから出してほしい |
 
-### 11.3 設計資料で分かったこと（この表に反映する予定）
+### 11.3 機能の分け方を設計資料に合わせた（2026-12-10）
+
+設計資料（ros2-topics.md）の「どの機能がどのトピックを出すか」に、リポジトリ（機能）の分け方を合わせた。
+
+| トピック | 設計資料の送り手 | 前の送り手 | いま |
+| --- | --- | --- | --- |
+| `/cmd_vel_auto` | 走行計画・追従 | 周辺認識（trc_perception の安全停止） | trc_navigation（安全停止を移した。`/cmd_vel_nav` は走行計画の中だけ） |
+| `/telemetry/state` | 車体状態の集約 | trc_logging | trc_telemetry（新しく分けた） |
+| `/wheel/odometry`（位置・姿勢・速度） | MCU ブリッジ | trc_drive（`base_driver`、速さだけ） | trc_mcu_bridge（新しく分けた。位置・姿勢も埋めた） |
+
+設計資料に名前が出てこないソフト内部のトピック（`/obstacles/*`・`/planner/*` など）はそのまま。
+`/gyro/imu` は資料では「ヨー角と `angular_velocity.z`」を使うとあるが、いまは回る速さだけを使う（向きの基準は GNSS で決めるため）。
+
+### 11.4 設計資料で分かったこと（この表に反映する予定）
 
 - マイコンは STM32F411CEU6。RoboClaw 2x15A 2 台を 1 本の UART（Packet Serial、Multi-Unit Mode、アドレス 0x80・0x81）でつなぐ。→ 6 章の「マイコンを挟む」で進める。Jetson ⇄ STM32 の通信方式は未定のまま
 - **LoRa は STM32 と同じ基板**。→ 地上局からの緊急停止はマイコンが直接止められる（9 章の決めたいことの答え）

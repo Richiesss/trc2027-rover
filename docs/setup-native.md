@@ -13,10 +13,12 @@ GNSS のドライバはハード担当の [gnss_fix](https://github.com/tikutiku
 | `trc_localization` | 位置推定：robot_localization（2段の EKF + navsat_transform）の設定、向きの初期化 `heading_init`、GNSS の整形 `gnss_adapter` など |
 | `trc_sim` | 実機なしで試すためのシミュレーター `fake_sensors_node`（実機と同じトピックを出す）と、表示・試験用のノード |
 | `trc_description` | センサの取付位置（URDF / TF）。**値は仮なので、機体ができたら実測して書き換える** |
-| `trc_logging` | 大会提出用の制御履歴（時刻・位置・方位・制御指令）を CSV に記録する `control_history_node`、地上局へ送る状態をまとめる `telemetry_node` |
-| `trc_perception` | LiDAR の点群から地面を除いて障害物を検出する `obstacle_detector_node`、前方が塞がったら前進を止める `safety_stop_node`、ArUco の検出 |
-| `trc_navigation` | 障害物をよけて目標へ向かう経路計画 `local_planner_node`（A* + DWA）、緯度・経度のチェックポイントを回る `mission_node` |
-| `trc_drive` | 走行モード管理・駆動指令の選択・手動操作、速度指令 → 左右の車輪 |
+| `trc_logging` | 大会提出用の制御履歴（時刻・位置・方位・制御指令）を CSV に記録する `control_history_node` |
+| `trc_telemetry` | 車体状態の集約：地上局へ送る状態をまとめる `telemetry_node`（`/telemetry/state`） |
+| `trc_perception` | 周辺認識：LiDAR の点群から地面を除いて障害物を検出する `obstacle_detector_node`、ArUco の検出 |
+| `trc_navigation` | 走行計画・追従：障害物をよけて目標へ向かう経路計画 `local_planner_node`（A* + DWA）、前方が塞がったら前進を止める `safety_stop_node`（`/cmd_vel_auto` を出す）、緯度・経度のチェックポイントを回る `mission_node` |
+| `trc_drive` | 走行モード管理・駆動指令の選択・手動操作（`/cmd_vel` の送り手） |
+| `trc_mcu_bridge` | MCU ブリッジの Jetson 側 `base_driver_node`：速度指令 → 左右の車輪、車輪のエンコーダ → `/wheel/odometry`（寸法は `config/drive.yaml`） |
 | `trc_msgs` | 独自メッセージ（`DriveMode`・`RoverState`） |
 | `trc_bringup` | 各機能の launch を組み合わせる起動ファイル（シミュレーター `sim_test`、実機の `sensors`・`localization`・`navigation`、rosbag の記録） |
 
@@ -239,7 +241,7 @@ Mac のブラウザで [Foxglove](https://app.foxglove.dev)（無料アカウン
 
 ### 障害物を見つけて止まる
 
-`sim_test` は障害物検出（`obstacle_detector_node`）と安全停止（`safety_stop_node`）も起動します。
+`sim_test` は障害物検出（`obstacle_detector_node`）と安全停止（走行計画・追従の `safety_stop_node`）も起動します。
 にせのローバーは速度指令（`/cmd_vel`）で動き、指令は次の順に流れます。
 
 ```
@@ -637,12 +639,12 @@ Foxglove では `/mission/markers` に、見つけたマーカー（緑の柱と
 
 #### 駆動系（Jetson ↔ マイコン）とシミュレーター
 
-ハード担当と決めた分担に合わせて、Jetson 側の駆動ノード（`trc_drive/base_driver_node`）を作りました。
-ハード担当の設計資料の「MCU ブリッジ」の Jetson 側の半分にあたります（`/cmd_vel` を受けて `/wheel/odometry` を出す）。
+ハード担当と決めた分担に合わせて、Jetson 側の駆動ノード（`trc_mcu_bridge/base_driver_node`）を作りました。
+ハード担当の設計資料の「MCU ブリッジ」の Jetson 側の半分にあたります（`/cmd_vel` を受けて `/wheel/odometry` を出す）。マイコンとの通信ノードも同じ `trc_mcu_bridge` に入れる予定です。
 シミュレーターは、マイコンの代わりをします（`drive:=wheels`、既定。これまでどおり /cmd_vel で直接動くのは `drive:=cmd_vel`）。
 
 ```
-local_planner → /cmd_vel_nav → safety_stop → /cmd_vel_auto → cmd_selector → /cmd_vel → base_driver（Jetson）→ /wheel/command → マイコン
+[走行計画・追従] local_planner → /cmd_vel_nav → safety_stop → /cmd_vel_auto → cmd_selector → /cmd_vel → base_driver（MCU ブリッジ）→ /wheel/command → マイコン
                                                                                ↑ /wheel/odometry ← /wheel/state ←（各輪のエンコーダ・電流）
                                                                               ← /drive/battery（電源電圧）
                                                                               ← /estop/active（緊急停止中か）
@@ -654,10 +656,10 @@ local_planner → /cmd_vel_nav → safety_stop → /cmd_vel_auto → cmd_selecto
 | `/wheel/state` | sensor_msgs/JointState | マイコン → Jetson | name `[front_left, rear_left, front_right, rear_right]`、position [rad]・velocity [rad/s]・effort [A] |
 | `/drive/battery` | sensor_msgs/BatteryState | マイコン → Jetson | voltage [V] |
 | `/estop/active` | std_msgs/Bool | マイコン → Jetson | 緊急停止中か（変わったときと 1 秒ごと） |
-| `/wheel/odometry` | nav_msgs/Odometry | Jetson | 車輪の回転から求めた速さ（twist だけ） |
+| `/wheel/odometry` | nav_msgs/Odometry | Jetson | 車輪の回転から求めた速さと、それを足し合わせた位置・姿勢（位置推定は速さだけ使う） |
 | `/wheel/slip` | std_msgs/Float64 | Jetson | 空転の割合（1 − LiDAR オドメトリの速さ / 車輪の速さ） |
 
-- **左右の車輪の速さ**：`vl = v − w·B·k/2`、`vr = v + w·B·k/2`（B：左右の間隔、k：回りにくさ）。寸法は `trc_drive/config/drive.yaml`（決まったら合わせる）。
+- **左右の車輪の速さ**：`vl = v − w·B·k/2`、`vr = v + w·B·k/2`（B：左右の間隔、k：回りにくさ）。寸法は `trc_mcu_bridge/config/drive.yaml`（決まったら合わせる）。
   k は実機で、その場で 1 回転する指令を出して実際に回った角度から求める
 - **止める仕組み**：駆動指令の選択は、選んだ指令が 0.5 秒来なければゼロ速度を出す。base_driver も /cmd_vel が 0.5 秒来なければ 0 を送る。マイコン（シミュレーターの代わり）は 0.3 秒指令が来なければ止める（Jetson が固まったとき）
 - **緊急停止**：マイコンが目標を 0 にし、`/estop/active` を返す。Jetson は動き続け、経路計画（`local_planner`）は止まって待ち、
@@ -706,7 +708,7 @@ ros2 topic echo /drive/mode
 
 #### 地上局へ送る状態（テレメトリ）
 
-`telemetry_node`（`localization.launch.py` が起動）が、推定位置・向き・走行モード・GNSS の診断・ミッションの状態・電源電圧・緊急停止を
+`telemetry_node`（`trc_telemetry`、`localization.launch.py` が起動）が、推定位置・向き・走行モード・GNSS の診断・ミッションの状態・電源電圧・緊急停止を
 `/telemetry/state`（`trc_msgs/RoverState`、1 Hz）にまとめます。LoRa（STM32 経由）と Wi-Fi の送信ノードはこれを購読します（どちらも未作成）。
 
 ```bash
