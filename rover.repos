@@ -12,10 +12,6 @@ repositories:
     type: git
     url: https://github.com/Richiesss/trc_drive.git
     version: main
-  trc_gnss:
-    type: git
-    url: https://github.com/Richiesss/trc_gnss.git
-    version: main
   trc_localization:
     type: git
     url: https://github.com/Richiesss/trc_localization.git

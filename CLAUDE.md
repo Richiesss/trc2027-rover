@@ -21,8 +21,9 @@
 | trc_perception | 障害物検出（`obstacle_detector`、動く物の追跡 `tracker.py`）、安全停止、ArUco（`aruco_math.py`、実機用 `aruco_detector_node`） |
 | trc_navigation | `local_planner`（DWA＋グリッド A*＋高さの地図 20 m）、`mission_node`（緯度経度 → ウェイポイント、順番の自動決定、マーカーをカメラで探す）、`marker_map.py` |
 | trc_drive | 走行モード管理 `drive_mode_node`（`/joy`・`/drive/mode_request` → `/drive/mode`）、駆動指令の選択 `cmd_selector_node`（`/cmd_vel_auto`・`/cmd_vel_teleop` → `/cmd_vel`、送り手はここだけ）、駆動 `base_driver_node`：/cmd_vel → `/wheel/command`（左右 rad/s、0.5 s で 0）、`/wheel/state` → `/wheel/odometry`。寸法は `config/drive.yaml`、ゲームパッドは `config/teleop.yaml` |
+| （GNSS） | ドライバはハード担当の gnss_fix（`~/trc2027/deps_ws`）、受信機の設定スクリプトは `sandbox/gnss/`。前の `trc_gnss` はやめた（アーカイブ） |
 | trc_msgs | 独自メッセージ `DriveMode`（AUTO/TELEOP/STOP）・`RoverState`（`/telemetry/state`） |
-| trc_gnss / trc_logging / trc_description / trc_bringup | 受信機の設定スクリプト、記録・車体状態の集約 `telemetry_node`、URDF、組み合わせの起動ファイル（`sim_test`・`navigation`・`localization`・`sensors`）。各機能の launch は各パッケージの `launch/`（`trc_drive` の `command`・`drive`、`trc_perception` の `perception` など） |
+| trc_logging / trc_description / trc_bringup | 記録・車体状態の集約 `telemetry_node`、URDF、組み合わせの起動ファイル（`sim_test`・`navigation`・`localization`・`sensors`）。各機能の launch は各パッケージの `launch/`（`trc_drive` の `command`・`drive`、`trc_perception` の `perception` など） |
 
 詳しい説明は `docs/setup-native.md`（トピックの表・シナリオの一覧・各機能の説明）。I/F（トピック名・型）は `docs/interface.md`。
 **機能（パッケージ）どうしはトピックだけでつなぐ**：ほかの機能のファイルを import しない（`trc_msgs` だけ可、テストは `trc_sim` も可）、機能の launch は自分のノードだけ、共有トピックは I/F 表に書く。`tests/test_module_boundaries.py` が確かめる。

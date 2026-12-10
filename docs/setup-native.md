@@ -6,10 +6,10 @@ Ubuntu 24.04 の PC でも同じ手順で使えます。
 ## パッケージ構成
 
 各パッケージは別々のリポジトリ（`https://github.com/Richiesss/<パッケージ名>`）で、`rover.repos` でそろえます（作業の流れは 2 章の後ろ）。
+GNSS のドライバはハード担当の [gnss_fix](https://github.com/tikutikuwa/gnss_fix)、受信機の設定スクリプト（測位周期・CLAS の確認）は `sandbox/gnss/`。前の簡易 GNSS ノード `trc_gnss` は使わなくなったのでやめた（リポジトリはアーカイブ）。
 
 | パッケージ | 役割 |
 | --- | --- |
-| `trc_gnss` | 受信機の設定スクリプト（`sandbox/gnss/` の測位周期・CLAS の確認）と、前に使っていた簡易 GNSS ノード。GNSS のドライバはハード担当の [gnss_fix](https://github.com/tikutikuwa/gnss_fix) に置き換えた |
 | `trc_localization` | 位置推定：robot_localization（2段の EKF + navsat_transform）の設定、向きの初期化 `heading_init`、GNSS の整形 `gnss_adapter` など |
 | `trc_sim` | 実機なしで試すためのシミュレーター `fake_sensors_node`（実機と同じトピックを出す）と、表示・試験用のノード |
 | `trc_description` | センサの取付位置（URDF / TF）。**値は仮なので、機体ができたら実測して書き換える** |

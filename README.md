@@ -45,7 +45,6 @@ source install/setup.bash
 
 | パッケージ（`rover/`） | 役割 |
 | --- | --- |
-| `trc_gnss` | GNSS 受信機の設定スクリプト（ドライバはハード担当の [gnss_fix](https://github.com/tikutikuwa/gnss_fix) を使う） |
 | `trc_localization` | GNSS と LiDAR オドメトリを融合した位置推定（robot_localization）と向きの初期化 |
 | `trc_logging` | 大会提出用の制御履歴（時刻・位置・方位・制御指令）を CSV に記録 |
 | `trc_perception` | LiDAR の点群から地面を除いて障害物を検出し、前方が塞がったら前進を止める |

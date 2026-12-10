@@ -18,10 +18,10 @@ vcs status rover                 # どのリポジトリに変更があるか
 | `trc_logging` | [Richiesss/trc_logging](https://github.com/Richiesss/trc_logging) | 制御履歴の記録・車体状態の集約 |
 | `trc_sim` | [Richiesss/trc_sim](https://github.com/Richiesss/trc_sim) | シミュレーター（実機と同じトピック） |
 | `trc_description` | [Richiesss/trc_description](https://github.com/Richiesss/trc_description) | URDF（センサーの取付位置。値は仮） |
-| `trc_gnss` | [Richiesss/trc_gnss](https://github.com/Richiesss/trc_gnss) | GNSS 受信機の設定スクリプト（ドライバは gnss_fix） |
 | `trc_msgs` | [Richiesss/trc_msgs](https://github.com/Richiesss/trc_msgs) | 独自メッセージ（`DriveMode`・`RoverState`） |
 | `trc_bringup` | [Richiesss/trc_bringup](https://github.com/Richiesss/trc_bringup) | 各機能の launch を組み合わせる起動ファイル |
 
 - 機能どうしはトピックだけでつなぐ（決まりは `docs/interface.md` の 2 章、`tests/test_module_boundaries.py` が確かめる）
+- GNSS のドライバはハード担当の gnss_fix（別ワークスペース）、受信機の設定スクリプトは `sandbox/gnss/`。前の `trc_gnss` はやめた（アーカイブ）
 - 機能を足すときは、GitHub にリポジトリを作って `rover.repos` に 1 項目足す
 - `sandbox/` で動作を確認できたものだけを、整理してここ（機能のリポジトリ）に移します
