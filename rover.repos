@@ -1,0 +1,38 @@
+# ローバーの機能（パッケージ）ごとのリポジトリ。vcs import rover < rover.repos で rover/ にそろう
+repositories:
+  trc_bringup:
+    type: git
+    url: https://github.com/Richiesss/trc_bringup.git
+    version: main
+  trc_description:
+    type: git
+    url: https://github.com/Richiesss/trc_description.git
+    version: main
+  trc_drive:
+    type: git
+    url: https://github.com/Richiesss/trc_drive.git
+    version: main
+  trc_localization:
+    type: git
+    url: https://github.com/Richiesss/trc_localization.git
+    version: main
+  trc_logging:
+    type: git
+    url: https://github.com/Richiesss/trc_logging.git
+    version: main
+  trc_msgs:
+    type: git
+    url: https://github.com/Richiesss/trc_msgs.git
+    version: main
+  trc_navigation:
+    type: git
+    url: https://github.com/Richiesss/trc_navigation.git
+    version: main
+  trc_perception:
+    type: git
+    url: https://github.com/Richiesss/trc_perception.git
+    version: main
+  trc_sim:
+    type: git
+    url: https://github.com/Richiesss/trc_sim.git
+    version: main

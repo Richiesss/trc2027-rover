@@ -34,14 +34,17 @@ ROS 2 Jazzy を直接使います（開発用機 trc-dev：JetPack 7.2.1 / Ubunt
 mkdir -p ~/trc2027 && cd ~/trc2027
 git clone https://github.com/Richiesss/trc2027-rover.git
 cd trc2027-rover
+vcs import rover < rover.repos      # 機能（パッケージ）ごとのリポジトリを rover/ に取ってくる（sudo apt install python3-vcstool）
 rosdep install --from-paths rover --ignore-src -y
 colcon build --symlink-install
 source install/setup.bash
 ```
 
+機能（パッケージ）はそれぞれ別のリポジトリ（`https://github.com/Richiesss/<パッケージ名>`）で、一覧は `rover.repos`。
+このリポジトリは docs・scripts・機能をまたぐ試験（`tests/`）を持つまとめ役です。
+
 | パッケージ（`rover/`） | 役割 |
 | --- | --- |
-| `trc_gnss` | GNSS 受信機の設定スクリプト（ドライバは大塚さんの [gnss_fix](https://github.com/tikutikuwa/gnss_fix) を使う） |
 | `trc_localization` | GNSS と LiDAR オドメトリを融合した位置推定（robot_localization）と向きの初期化 |
 | `trc_logging` | 大会提出用の制御履歴（時刻・位置・方位・制御指令）を CSV に記録 |
 | `trc_perception` | LiDAR の点群から地面を除いて障害物を検出し、前方が塞がったら前進を止める |

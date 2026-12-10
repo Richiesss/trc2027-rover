@@ -1,17 +1,27 @@
 # rover/ — 本番のコード（ROS 2 Jazzy パッケージ）
 
-ローバーで動かす ROS 2 パッケージを置きます。リポジトリのフォルダで `colcon build` すると、ここのパッケージが自動でビルドされます。
-手順は [docs/setup-native.md](../docs/setup-native.md) を参照。
+各機能（パッケージ）は**それぞれ別のリポジトリ**です。このフォルダには、vcstool で取ってきたものが入ります（git では無視）。
 
-| パッケージ | 役割 |
-| --- | --- |
-| `trc_gnss` | GNSS 受信機の設定スクリプト（ドライバは gnss_fix に置き換え） |
-| `trc_localization` | robot_localization の設定（2段の EKF + navsat_transform）、向きの初期化 `heading_init`、KISS-ICP の起動設定、試験用の `fake_sensors_node`（ダミーの点群も出せる） |
-| `trc_logging` | 大会提出用の制御履歴（CSV）を記録 |
-| `trc_perception` | LiDAR の点群から地面を除いて障害物を検出、前方が塞がったら前進を止める |
-| `trc_navigation` | 障害物をよけて目標へ向かう経路計画（A* + DWA） |
-| `trc_description` | センサの取付位置（URDF / TF）。値は仮 |
-| `trc_bringup` | 起動用の launch（`sensors` / `localization` / `record` / `sim_test`） |
+```bash
+cd ~/trc2027/trc2027-rover
+vcs import rover < rover.repos   # 初回：rover/trc_* に clone
+vcs pull rover                   # 2 回目から：まとめて最新に
+vcs status rover                 # どのリポジトリに変更があるか
+```
 
-- `sandbox/` で動作を確認できたものだけを、整理してここに移します。
-- 大会で提出する制御履歴（時刻・位置・方位・制御指令を1Hz以上）を記録できるようにします。
+| パッケージ | リポジトリ | 役割 |
+| --- | --- | --- |
+| `trc_localization` | [Richiesss/trc_localization](https://github.com/Richiesss/trc_localization) | 位置推定（EKF 2 段＋navsat、KISS-ICP、向きの初期化、`gnss_adapter`） |
+| `trc_perception` | [Richiesss/trc_perception](https://github.com/Richiesss/trc_perception) | 障害物検出・安全停止・ArUco マーカー検出 |
+| `trc_navigation` | [Richiesss/trc_navigation](https://github.com/Richiesss/trc_navigation) | 経路計画（DWA＋A*）とミッション |
+| `trc_drive` | [Richiesss/trc_drive](https://github.com/Richiesss/trc_drive) | 走行モード管理・駆動指令の選択・速度 ⇄ 左右の車輪 |
+| `trc_logging` | [Richiesss/trc_logging](https://github.com/Richiesss/trc_logging) | 制御履歴の記録・車体状態の集約 |
+| `trc_sim` | [Richiesss/trc_sim](https://github.com/Richiesss/trc_sim) | シミュレーター（実機と同じトピック） |
+| `trc_description` | [Richiesss/trc_description](https://github.com/Richiesss/trc_description) | URDF（センサーの取付位置。値は仮） |
+| `trc_msgs` | [Richiesss/trc_msgs](https://github.com/Richiesss/trc_msgs) | 独自メッセージ（`DriveMode`・`RoverState`） |
+| `trc_bringup` | [Richiesss/trc_bringup](https://github.com/Richiesss/trc_bringup) | 各機能の launch を組み合わせる起動ファイル |
+
+- 機能どうしはトピックだけでつなぐ（決まりは `docs/interface.md` の 2 章、`tests/test_module_boundaries.py` が確かめる）
+- GNSS のドライバはハード担当の gnss_fix（別ワークスペース）、受信機の設定スクリプトは `sandbox/gnss/`。前の `trc_gnss` はやめた（アーカイブ）
+- 機能を足すときは、GitHub にリポジトリを作って `rover.repos` に 1 項目足す
+- `sandbox/` で動作を確認できたものだけを、整理してここ（機能のリポジトリ）に移します
