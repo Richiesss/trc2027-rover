@@ -1,14 +1,22 @@
 # PR と main への push のたびに、GitHub のサーバーでビルドと単体テストを回す。
 # シナリオ試験（シミュレーター）は重いので、ここでは回さない（trc-dev の夜間試験 scripts/nightly.sh で回す）。
+#
+# 機能（パッケージ）ごとのリポジトリからも呼べる（reusable workflow）。そのときは
+# rover.repos の各リポジトリの main をそろえたうえで、呼んだリポジトリだけを PR の版に差し替えて、全部をビルド・試験する
+# （ほかの機能のテスト・境目の試験で、つなぎ目が壊れていないかも分かる）。
+# 機能のリポジトリの .github/workflows/test.yml：
+#   on: { pull_request: , push: { branches: [main] } }
+#   jobs: { test: { uses: Richiesss/trc2027-rover/.github/workflows/test.yml@main } }
 name: test
 
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
 
 concurrency:
-  group: test-${{ github.ref }}
+  group: test-${{ github.repository }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -19,11 +27,32 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - name: まとめ役（trc2027-rover）を取り出す
+        uses: actions/checkout@v4
+        with:
+          repository: Richiesss/trc2027-rover
+          # trc2027-rover 自身の PR ならその版、機能のリポジトリから呼ばれたら main
+          ref: ${{ github.repository == 'Richiesss/trc2027-rover' && github.ref || 'main' }}
+
+      - name: 機能のリポジトリをそろえる（vcs import）
+        run: |
+          apt-get update
+          apt-get install -y python3-vcstool
+          vcs import rover < rover.repos
+          vcs export --exact rover
+
+      - name: 呼んだ機能のリポジトリを PR の版に差し替える
+        if: github.repository != 'Richiesss/trc2027-rover'
+        run: rm -rf "rover/${{ github.event.repository.name }}"
+
+      - name: 呼んだ機能のリポジトリを取り出す
+        if: github.repository != 'Richiesss/trc2027-rover'
+        uses: actions/checkout@v4
+        with:
+          path: rover/${{ github.event.repository.name }}
 
       - name: 依存パッケージを入れる
         run: |
-          apt-get update
           rosdep update --rosdistro jazzy
           rosdep install --from-paths rover --ignore-src -y --rosdistro jazzy
 
@@ -32,8 +61,8 @@ jobs:
           source /opt/ros/jazzy/setup.bash
           colcon build --symlink-install --base-paths rover --event-handlers console_cohesion+
 
-      - name: 単体テスト
+      - name: 単体テスト（機能ごと＋境目の試験）
         run: |
           source /opt/ros/jazzy/setup.bash
           source install/setup.bash
-          python3 -m pytest -q rover
+          python3 -m pytest -q rover tests

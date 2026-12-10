@@ -5,6 +5,8 @@ Ubuntu 24.04 の PC でも同じ手順で使えます。
 
 ## パッケージ構成
 
+各パッケージは別々のリポジトリ（`https://github.com/Richiesss/<パッケージ名>`）で、`rover.repos` でそろえます（作業の流れは 2 章の後ろ）。
+
 | パッケージ | 役割 |
 | --- | --- |
 | `trc_gnss` | 受信機の設定スクリプト（`sandbox/gnss/` の測位周期・CLAS の確認）と、前に使っていた簡易 GNSS ノード。GNSS のドライバはハード担当の [gnss_fix](https://github.com/tikutikuwa/gnss_fix) に置き換えた |
@@ -19,7 +21,7 @@ Ubuntu 24.04 の PC でも同じ手順で使えます。
 | `trc_bringup` | 各機能の launch を組み合わせる起動ファイル（シミュレーター `sim_test`、実機の `sensors`・`localization`・`navigation`、rosbag の記録） |
 
 機能（パッケージ）どうしはトピックだけでつなぎ、ほかの機能のファイルを import しません（決まりは `docs/interface.md` の 2 章。
-`python3 -m pytest -q rover` で自動的に確かめます）。各機能の launch はそのパッケージの `launch/` にあります
+`python3 -m pytest -q rover tests` の `tests/test_module_boundaries.py` で自動的に確かめます）。各機能の launch はそのパッケージの `launch/` にあります
 （例 `ros2 launch trc_perception perception.launch.py`、`ros2 launch trc_drive command.launch.py`）。
 
 ```
@@ -79,9 +81,13 @@ sudo usermod -aG dialout $USER
 ## 2. ビルド
 
 リポジトリのフォルダがそのまま ROS 2 のワークスペースになります（`rover/` の中のパッケージを自動で探します）。
+機能（パッケージ）は**それぞれ別のリポジトリ**（`rover.repos` に一覧）なので、最初に vcstool で `rover/` に取ってきます。
 
 ```bash
+sudo apt install python3-vcstool                    # 初回だけ
 cd ~/trc2027/trc2027-rover
+vcs import rover < rover.repos                      # 各機能のリポジトリを rover/trc_* に clone（初回）
+vcs pull rover                                      # 2 回目からは、まとめて最新に
 rosdep install --from-paths rover --ignore-src -y   # 足りない依存を入れる
 colcon build --symlink-install
 source install/setup.bash
@@ -92,6 +98,21 @@ source install/setup.bash
 ```bash
 echo '[ -f ~/trc2027/trc2027-rover/install/setup.bash ] && source ~/trc2027/trc2027-rover/install/setup.bash' >> ~/.bashrc
 ```
+
+### 機能のリポジトリでの作業の流れ
+
+`rover/trc_*` はそれぞれ独立した git リポジトリです（trc2027-rover は docs・scripts・`rover.repos`・機能をまたぐ試験 `tests/` を持つ「まとめ役」）。
+
+```bash
+vcs status rover                                    # どのリポジトリに変更があるか
+cd rover/trc_localization && git switch -c feature/xxx   # 直す機能のリポジトリでブランチを切る
+# … 直して、python3 -m pytest -q rover tests を通す …
+git push -u origin feature/xxx && gh pr create      # その機能のリポジトリに PR
+```
+
+- 1 つの機能を直すときは、その機能のリポジトリだけを触る。トピック名・型を変えるときだけ、trc2027-rover の `docs/interface.md` と使う側のリポジトリにも PR を出す
+- 各リポジトリの PR では、GitHub Actions が「ほかの機能は main、自分だけ PR の版」でビルド・全試験をする（`.github/workflows/test.yml`）
+- 機能を足すときは、GitHub にリポジトリを作って `rover.repos` に 1 項目足す
 
 テスト（NMEA の解析と向きの計算）：
 

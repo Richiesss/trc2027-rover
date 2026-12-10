@@ -6,11 +6,13 @@
 ## 守ること
 
 - 返事は日本語で。専門用語は短く言い換える（ROS 初心者向け）
-- `rover/`・`scripts/`・設定ファイルの変更はブランチを切って PR にする。文書（docs・CLAUDE.md）や `.gitignore` の小さな直しは main に直接コミットしてよい。**PR のマージは「マージして」と言われたときだけ**
+- `rover/trc_*`（機能ごとの別リポジトリ）・`scripts/`・設定ファイルの変更はブランチを切って PR にする（`rover/trc_*` はその機能のリポジトリに PR）。文書（docs・CLAUDE.md）や `.gitignore` の小さな直しは main に直接コミットしてよい。**PR のマージは「マージして」と言われたときだけ**
 - Jetson の Ethernet は通信用に空けておく（LiDAR などは USB）
 - コミット・ログ・コメントは日本語
 
 ## 構成（rover/）
+
+機能（パッケージ）は**それぞれ別のリポジトリ**（`github.com/Richiesss/<パッケージ名>`、公開）。このリポジトリは docs・scripts・`rover.repos`・機能をまたぐ試験 `tests/` を持つまとめ役で、`rover/trc_*` は git で無視している。
 
 | パッケージ | 中身 |
 | --- | --- |
@@ -23,14 +25,16 @@
 | trc_gnss / trc_logging / trc_description / trc_bringup | 受信機の設定スクリプト、記録・車体状態の集約 `telemetry_node`、URDF、組み合わせの起動ファイル（`sim_test`・`navigation`・`localization`・`sensors`）。各機能の launch は各パッケージの `launch/`（`trc_drive` の `command`・`drive`、`trc_perception` の `perception` など） |
 
 詳しい説明は `docs/setup-native.md`（トピックの表・シナリオの一覧・各機能の説明）。I/F（トピック名・型）は `docs/interface.md`。
-**機能（パッケージ）どうしはトピックだけでつなぐ**：ほかの機能のファイルを import しない（`trc_msgs` だけ可、テストは `trc_sim` も可）、機能の launch は自分のノードだけ、共有トピックは I/F 表に書く。`trc_bringup/test/test_module_boundaries.py` が確かめる。
+**機能（パッケージ）どうしはトピックだけでつなぐ**：ほかの機能のファイルを import しない（`trc_msgs` だけ可、テストは `trc_sim` も可）、機能の launch は自分のノードだけ、共有トピックは I/F 表に書く。`tests/test_module_boundaries.py` が確かめる。
 トピック名・型はハード担当の設計資料（`docs/TRC2027_Doc/` に clone、別リポジトリ）に合わせる：`/cmd_vel` は TwistStamped、速度指令は `/cmd_vel_nav` → 安全停止 → `/cmd_vel_auto` → 駆動指令の選択 → `/cmd_vel`、GNSS は `/gnss/best`＋`/diagnostics`、カメラは `/camera/image_raw`。
 
 ## よく使うコマンド
 
 ```bash
+vcs import rover < rover.repos                               # 機能のリポジトリを取ってくる（初回。以後は vcs pull rover）
+vcs status rover                                             # どの機能のリポジトリに変更があるか
 colcon build --symlink-install --base-paths rover && source install/setup.bash
-python3 -m pytest -q rover                                   # 単体テスト
+python3 -m pytest -q rover tests                             # 単体テスト＋境目の試験
 ./scripts/run_scenarios.sh                                   # 全シナリオ（2〜3 時間）
 ./scripts/run_scenarios.sh --only estop,driver_freeze        # 一部だけ
 ./scripts/run_scenarios.sh --random 1-5                      # 乱数のコース（--random 3 は 1〜3 になる。1 本だけは 3-3）

@@ -47,3 +47,6 @@ logs/*
 
 # 秘密情報
 .env
+
+# 機能（パッケージ）ごとのリポジトリ。vcs import rover < rover.repos で取ってくる
+rover/trc_*/

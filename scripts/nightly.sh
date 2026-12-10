@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 夜間の回帰試験（trc-dev の cron から起動する。手で起動してもよい）。
 #
-# origin/main の最新を、作業中のフォルダとは別の場所（git worktree：~/trc2027/nightly）に取り出してビルドし、
+# origin/main の最新と、各機能のリポジトリ（rover.repos）の main の最新を、作業中のフォルダとは別の場所
+# （git worktree：~/trc2027/nightly）に取り出してビルドし、
 # 決まったシナリオ全部＋乱数のコース 1〜5＋探索ありの 2〜4 を回して、前の晩の結果と比べる。
 #
 #   ./scripts/nightly.sh                 # 全部（4 時間ほど）
@@ -50,6 +51,15 @@ COMMIT="$(git -C "$WORK" log -1 --format='%h %s')"
 DAY_DIR="$OUT/$(date +%Y%m%d_%H%M)"
 mkdir -p "$DAY_DIR"
 echo "$COMMIT" > "$DAY_DIR/commit.txt"
+
+# 機能（パッケージ）ごとのリポジトリの main の最新を rover/ にそろえる（毎晩取り直す）
+if [ -f "$WORK/rover.repos" ]; then
+  if ! (cd "$WORK" && vcs import --force rover < rover.repos > "$DAY_DIR/vcs.log" 2>&1); then
+    log "機能のリポジトリを取ってこられません（$DAY_DIR/vcs.log）"; exit 1
+  fi
+  # どの版を試験したか（vcs import rover < versions.repos で同じ版を再現できる）
+  (cd "$WORK" && vcs export --exact rover > "$DAY_DIR/versions.repos" 2>/dev/null)
+fi
 log "main $COMMIT を試験します → $DAY_DIR"
 
 # ビルド
@@ -66,7 +76,7 @@ fi
 
 # 単体テスト
 # shellcheck disable=SC1091
-if ! (cd "$WORK" && source install/setup.bash && python3 -m pytest -q rover > "$DAY_DIR/pytest.log" 2>&1); then
+if ! (cd "$WORK" && source install/setup.bash && python3 -m pytest -q rover $([ -d tests ] && echo tests) > "$DAY_DIR/pytest.log" 2>&1); then
   log "単体テストに失敗（$DAY_DIR/pytest.log）。シナリオ試験は続けます"
   echo "pytest_failed" > "$DAY_DIR/status.txt"
 fi

@@ -7,6 +7,7 @@
   4. 機能の launch は、自分のパッケージのノード・launch だけを起動する（組み合わせるのは trc_bringup）
   5. 2 つ以上の機能（シミュレーターも含む）が使うトピックは、I/F 表（docs/interface.md）に書いてある
 trc_bringup は組み合わせ役なので 1・3・4 の対象外。scripts/ も試験の道具なので対象外。
+機能ごとにリポジトリが分かれているので、全部をまたいで確かめるこの試験は trc2027-rover（まとめ役）に置く。
 """
 
 import re
@@ -14,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-ROVER = Path(__file__).resolve().parents[2]
-REPO = ROVER.parent
+REPO = Path(__file__).resolve().parents[1]
+ROVER = REPO / 'rover'          # 各機能のリポジトリ（vcs import rover < rover.repos でそろえる）
 COMPOSER = 'trc_bringup'
 SHARED = {'trc_msgs'}
 TEST_TOOLS = {'trc_sim'}
@@ -100,3 +101,11 @@ def test_shared_topics_are_in_interface_table():
         if f'`{topic}`' not in table:
             missing.append(f'{topic}（{", ".join(sorted(pkgs))}）')
     assert not missing, '2 つ以上の機能が使うのに I/F 表にないトピック:\n' + '\n'.join(missing)
+
+
+def test_all_repos_are_imported():
+    """rover.repos に書いた機能が rover/ にそろっている（そろっていないと上の試験が素通りになる）"""
+    listed = set(re.findall(r'^  (trc_[a-z_]+):', (REPO / 'rover.repos').read_text(encoding='utf-8'), re.M))
+    have = {p.name for p in ROVER.iterdir() if p.is_dir() and p.name.startswith('trc_')}
+    assert listed - have == set(), f'rover/ にない（vcs import rover < rover.repos）: {sorted(listed - have)}'
+    assert have - listed == set(), f'rover.repos に書いていない: {sorted(have - listed)}'
